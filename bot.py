@@ -1,4 +1,5 @@
 import os
+import json
 import requests
 from datetime import datetime, timezone, timedelta
 from playwright.sync_api import sync_playwright
@@ -6,10 +7,13 @@ from playwright.sync_api import sync_playwright
 API_TOKEN = os.environ["CRYPTOGAMMA_API_TOKEN"]
 DISCORD_WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
 
+ASSETS = ["BTC", "ETH"]
 API_URL = "https://cryptogamma.io/api/public/snapshot"
 
+MESSAGE_FILE = "last_messages.json"
 
-def get_gamma_data(asset="BTC"):
+
+def get_gamma_data(asset):
     headers = {
         "Authorization": f"Bearer {API_TOKEN}",
         "Accept": "application/json",
@@ -23,21 +27,15 @@ def get_gamma_data(asset="BTC"):
     )
 
     response.raise_for_status()
-
-    data = response.json()
-
-    return data
+    return response.json()
 
 
-def take_dashboard_screenshot(asset="BTC"):
+def take_dashboard_screenshot(asset):
     url = f"https://cryptogamma.io/dashboard/?asset={asset}"
-
     filename = f"cryptogamma_{asset.lower()}.png"
 
     with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True
-        )
+        browser = p.chromium.launch(headless=True)
 
         page = browser.new_page(
             viewport={
@@ -53,7 +51,7 @@ def take_dashboard_screenshot(asset="BTC"):
             timeout=60000
         )
 
-        # Beri waktu untuk chart/elemen dinamis selesai render
+        # Tunggu chart dinamis selesai render
         page.wait_for_timeout(5000)
 
         page.screenshot(
@@ -66,7 +64,7 @@ def take_dashboard_screenshot(asset="BTC"):
     return filename
 
 
-def build_message(data):
+def build_message(asset, data):
     metrics = data.get("metrics", {})
     squeeze = data.get("squeezeLevels", {})
     volatility = data.get("volatilityData", {})
@@ -74,59 +72,91 @@ def build_message(data):
     risk = data.get("riskMetrics", {})
 
     current_price = squeeze.get("currentPrice", 0)
-    net_gamma = metrics.get("netGamma", 0)
-    call_gamma = metrics.get("callGamma", 0)
-    put_gamma = metrics.get("putGamma", 0)
-
-    support = squeeze.get("support", 0)
-    resistance = squeeze.get("resistance", 0)
-    breakout = squeeze.get("breakout", 0)
 
     wib = timezone(timedelta(hours=7))
+    now = datetime.now(timezone.utc).astimezone(wib)
 
-    updated = datetime.now(
-        timezone.utc
-    ).astimezone(wib)
-
-    return f"""
-📊 **BTC GAMMA EXPOSURE**
-
-💰 Current Price:
-`${current_price:,.2f}`
-
-⚡ **Gamma Exposure**
-Net: `{net_gamma:,.2f}`
-Call: `{call_gamma:,.2f}`
-Put: `{put_gamma:,.2f}`
-
-🎯 **Squeeze Levels**
-🟢 Support: `${support:,.0f}`
-🔴 Resistance: `${resistance:,.0f}`
-⚡ Breakout: `${breakout:,.0f}`
-
-📉 **Volatility**
-Realized: `{volatility.get("realizedVol")}`
-Implied: `{volatility.get("impliedVol")}`
-Premium: `{volatility.get("volPremium")}`
-
-🌊 **Flow**
-Call: `{flow.get("callFlow")}`
-Put: `{flow.get("putFlow")}`
-C/P: `{flow.get("cpRatio")}`
-
-⚠️ **Risk**
-Delta Hedging: `{risk.get("deltaHedging")}`
-Squeeze Risk: `{risk.get("squeezeRisk")}`
-Pin Risk: `{risk.get("pinRisk")}`
-
-🕐 Updated:
-`{updated.strftime("%d-%m-%Y %H:%M WIB")}`
-
-🔗 https://cryptogamma.io/dashboard/?asset=BTC
-"""
+    return (
+        f"📊 **{asset} GAMMA EXPOSURE**\n\n"
+        f"💰 Price: `${current_price:,.2f}`\n"
+        f"⚡ Net Gamma: `{metrics.get('netGamma')}`\n"
+        f"📈 Call Gamma: `{metrics.get('callGamma')}`\n"
+        f"📉 Put Gamma: `{metrics.get('putGamma')}`\n\n"
+        f"🎯 **Squeeze Levels**\n"
+        f"🟢 Support: `${squeeze.get('support')}`\n"
+        f"🔴 Resistance: `${squeeze.get('resistance')}`\n"
+        f"⚡ Breakout: `${squeeze.get('breakout')}`\n\n"
+        f"📊 Bias: `{metrics.get('bias')}`\n"
+        f"Put/Call Ratio: `{metrics.get('putCallRatio')}`\n\n"
+        f"🌊 Call Flow: `{flow.get('callFlow')}`\n"
+        f"🌊 Put Flow: `{flow.get('putFlow')}`\n\n"
+        f"📉 Realized Vol: `{volatility.get('realizedVol')}`\n"
+        f"📈 Implied Vol: `{volatility.get('impliedVol')}`\n\n"
+        f"⚠️ Delta Hedging: `{risk.get('deltaHedging')}`\n"
+        f"⚠️ Squeeze Risk: `{risk.get('squeezeRisk')}`\n"
+        f"⚠️ Pin Risk: `{risk.get('pinRisk')}`\n\n"
+        f"🕐 Updated: `{now.strftime('%d-%m-%Y %H:%M WIB')}`\n"
+        f"🔗 https://cryptogamma.io/dashboard/?asset={asset}"
+    )
 
 
-def send_discord(message, image_path):
+def load_old_messages():
+    if not os.path.exists(MESSAGE_FILE):
+        return []
+
+    try:
+        with open(MESSAGE_FILE, "r") as f:
+            return json.load(f)
+    except Exception:
+        return []
+
+
+def save_message_ids(message_ids):
+    with open(MESSAGE_FILE, "w") as f:
+        json.dump(message_ids, f)
+
+
+def delete_old_messages():
+    old_messages = load_old_messages()
+
+    if not old_messages:
+        print("Tidak ada pesan lama untuk dihapus.")
+        return
+
+    print(f"Menghapus {len(old_messages)} pesan lama...")
+
+    for message_id in old_messages:
+
+        delete_url = (
+            f"{DISCORD_WEBHOOK_URL}/messages/{message_id}"
+        )
+
+        response = requests.delete(
+            delete_url,
+            timeout=30
+        )
+
+        if response.status_code in (200, 204):
+            print(f"✅ Deleted: {message_id}")
+
+        elif response.status_code == 404:
+            print(f"Pesan {message_id} sudah tidak ada.")
+
+        else:
+            print(
+                f"⚠️ Gagal menghapus {message_id}: "
+                f"{response.status_code}"
+            )
+
+    # Setelah dihapus, kosongkan daftar
+    save_message_ids([])
+
+
+def send_discord(asset, message, image_path):
+    # ?wait=true membuat Discord mengembalikan data pesan
+    # sehingga kita mendapatkan Message ID.
+    webhook_url = DISCORD_WEBHOOK_URL + "?wait=true"
+
     payload = {
         "content": message
     }
@@ -134,13 +164,13 @@ def send_discord(message, image_path):
     with open(image_path, "rb") as image_file:
 
         response = requests.post(
-            DISCORD_WEBHOOK_URL,
+            webhook_url,
             data={
-                "payload_json": __import__("json").dumps(payload)
+                "payload_json": json.dumps(payload)
             },
             files={
                 "file": (
-                    "cryptogamma_btc.png",
+                    os.path.basename(image_path),
                     image_file,
                     "image/png"
                 )
@@ -150,22 +180,61 @@ def send_discord(message, image_path):
 
     response.raise_for_status()
 
+    result = response.json()
+
+    message_id = result["id"]
+
+    print(f"✅ {asset} message sent: {message_id}")
+
+    return message_id
+
 
 def main():
 
-    # 1. Ambil data API
-    data = get_gamma_data("BTC")
+    # ==================================================
+    # 1. HAPUS 2 PESAN GAMMA SEBELUMNYA
+    # ==================================================
 
-    # 2. Screenshot dashboard
-    screenshot = take_dashboard_screenshot("BTC")
+    delete_old_messages()
 
-    # 3. Buat pesan
-    message = build_message(data)
+    new_message_ids = []
 
-    # 4. Kirim teks + gambar ke Discord
-    send_discord(message, screenshot)
+    # ==================================================
+    # 2. BUAT + KIRIM BTC DAN ETH
+    # ==================================================
 
-    print("✅ Gamma data + screenshot berhasil dikirim.")
+    for asset in ASSETS:
+
+        print(f"\nProcessing {asset}...")
+
+        # Ambil data CryptoGamma
+        data = get_gamma_data(asset)
+
+        # Screenshot dashboard
+        screenshot = take_dashboard_screenshot(asset)
+
+        # Buat teks
+        message = build_message(asset, data)
+
+        # Kirim ke Discord
+        message_id = send_discord(
+            asset,
+            message,
+            screenshot
+        )
+
+        new_message_ids.append(message_id)
+
+    # ==================================================
+    # 3. SIMPAN ID 2 PESAN BARU
+    # ==================================================
+
+    save_message_ids(new_message_ids)
+
+    print("\n================================")
+    print("✅ BTC + ETH berhasil dikirim.")
+    print("✅ Message IDs berhasil disimpan.")
+    print("================================")
 
 
 if __name__ == "__main__":
