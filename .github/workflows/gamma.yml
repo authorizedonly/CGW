@@ -4,15 +4,23 @@ on:
   workflow_dispatch:
 
   schedule:
-    - cron: "0 1,13 * * *"
+    # 08:00 WIB = 01:00 UTC
+    - cron: "0 1 * * *"
+
+    # 20:00 WIB = 13:00 UTC
+    - cron: "0 13 * * *"
+
+permissions:
+  contents: write
 
 jobs:
   run-bot:
+
     runs-on: ubuntu-latest
 
     steps:
 
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v6
 
       - name: Setup Python
@@ -32,4 +40,19 @@ jobs:
         env:
           CRYPTOGAMMA_API_TOKEN: ${{ secrets.CRYPTOGAMMA_API_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: python bot.py
+        run: |
+          python bot.py
+
+      - name: Save message IDs
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git add last_messages.json
+
+          if git diff --cached --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "Update Gamma Discord message IDs"
+            git push
+          fi
