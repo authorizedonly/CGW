@@ -4,22 +4,27 @@ on:
   workflow_dispatch:
 
   schedule:
-    # 08:00 WIB = 01:00 UTC
-    - cron: "0 1 * * *"
+    # Morning update: 08:05 WIB
+    - cron: "5 8 * * *"
+      timezone: "Asia/Jakarta"
 
-    # 20:00 WIB = 13:00 UTC
-    - cron: "0 13 * * *"
+    # Evening update: 20:05 WIB
+    - cron: "5 20 * * *"
+      timezone: "Asia/Jakarta"
 
 permissions:
   contents: write
 
+concurrency:
+  group: cryptogamma-discord
+  cancel-in-progress: false
+
 jobs:
   run-bot:
-
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
-
       - name: Checkout repository
         uses: actions/checkout@v6
 
