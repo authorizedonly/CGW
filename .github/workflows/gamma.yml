@@ -4,12 +4,7 @@ on:
   workflow_dispatch:
 
   schedule:
-    # Morning update: 08:05 WIB
-    - cron: "5 8 * * *"
-      timezone: "Asia/Jakarta"
-
-    # Evening update: 20:05 WIB
-    - cron: "5 20 * * *"
+    - cron: "*/5 * * * *"
       timezone: "Asia/Jakarta"
 
 permissions:
