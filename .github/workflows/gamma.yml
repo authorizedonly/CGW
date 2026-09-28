@@ -1,4 +1,4 @@
-name: CryptoGamma Daily
+name: CryptoGamma Daily Bot
 
 on:
   workflow_dispatch:
