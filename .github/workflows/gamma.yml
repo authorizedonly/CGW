@@ -1,11 +1,18 @@
-name: CryptoGamma Daily Bot
+name: CryptoGamma Daily
 
 on:
   workflow_dispatch:
 
   schedule:
-    - cron: "13 * * * *"
+    - cron: "0 8 * * *"
       timezone: "Asia/Jakarta"
+
+    - cron: "0 20 * * *"
+      timezone: "Asia/Jakarta"
+
+concurrency:
+  group: cryptogamma-discord
+  cancel-in-progress: false
 
 permissions:
   contents: write
@@ -13,6 +20,7 @@ permissions:
 jobs:
   run-bot:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -23,7 +31,7 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install dependencies
+      - name: Install Python dependencies
         run: |
           pip install -r requirements.txt
 
@@ -42,7 +50,6 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-
           git add last_messages.json
 
           if git diff --cached --quiet; then
