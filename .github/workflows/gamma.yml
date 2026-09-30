@@ -4,12 +4,12 @@ on:
   workflow_dispatch:
 
   schedule:
-    - cron: "0 8 * * *"
+    - cron: "17 8 * * *"
       timezone: "Asia/Jakarta"
 
-    - cron: "0 20 * * *"
+    - cron: "17 20 * * *"
       timezone: "Asia/Jakarta"
-
+      
 concurrency:
   group: cryptogamma-discord
   cancel-in-progress: false
