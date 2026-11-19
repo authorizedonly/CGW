@@ -64,41 +64,193 @@ def take_dashboard_screenshot(asset):
     return filename
 
 
-def build_message(asset, data):
-    metrics = data.get("metrics", {})
-    squeeze = data.get("squeezeLevels", {})
-    volatility = data.get("volatilityData", {})
-    flow = data.get("flowData", {})
-    risk = data.get("riskMetrics", {})
+def _to_float(value):
+    """Convert numeric API values, including K/M/B suffixes, to float."""
+    if value is None or isinstance(value, bool):
+        return None
 
-    current_price = squeeze.get("currentPrice", 0)
+    text = str(value).strip().replace(",", "").replace("$", "").replace("%", "")
+    if not text or text.upper() == "N/A":
+        return None
+
+    multiplier = 1
+    suffix = text[-1:].upper()
+    if suffix in ("K", "M", "B"):
+        multiplier = {"K": 1_000, "M": 1_000_000, "B": 1_000_000_000}[suffix]
+        text = text[:-1]
+
+    try:
+        return float(text) * multiplier
+    except ValueError:
+        return None
+
+
+def _display_text(value):
+    """Show missing API fields as N/A instead of the literal None."""
+    if value is None or value == "":
+        return "N/A"
+    return str(value)
+
+
+def _format_price(value):
+    number = _to_float(value)
+    if number is None:
+        return "N/A"
+    if number.is_integer():
+        return f"${number:,.0f}"
+    return f"${number:,.2f}"
+
+
+def _format_signed_currency(value):
+    number = _to_float(value)
+    if number is None:
+        return "N/A"
+
+    absolute = abs(number)
+    if absolute >= 1_000_000_000:
+        amount = f"{absolute / 1_000_000_000:.1f}B"
+    elif absolute >= 1_000_000:
+        amount = f"{absolute / 1_000_000:.1f}M"
+    elif absolute >= 1_000:
+        amount = f"{absolute / 1_000:.1f}K"
+    else:
+        amount = f"{absolute:,.0f}"
+
+    sign = "-" if number < 0 else "+"
+    return f"{sign}${amount}"
+
+
+def _format_ratio(value):
+    number = _to_float(value)
+    if number is None:
+        return _display_text(value)
+    return f"{number:.2f}"
+
+
+def _volatility_as_percent(value):
+    number = _to_float(value)
+    if number is None:
+        return None
+
+    # Jika API memberi nilai desimal (misalnya 0.72), ubah menjadi 72%.
+    # Jika sudah dalam persen (misalnya 72.0 atau "72%"), jangan dikali lagi.
+    has_percent_sign = isinstance(value, str) and "%" in value
+    if not has_percent_sign and 0 < abs(number) <= 1:
+        number *= 100
+    return number
+
+
+def _format_volatility(value):
+    number = _volatility_as_percent(value)
+    if number is None:
+        return _display_text(value)
+    return f"{number:.1f}%"
+
+
+def _format_volatility_premium(implied_value, realized_value, api_premium=None):
+    # Gunakan volPremium dari API bila tersedia; jika tidak, hitung dari IV - RV.
+    if api_premium is not None:
+        premium_number = _to_float(api_premium)
+        if premium_number is not None:
+            has_percent_sign = isinstance(api_premium, str) and "%" in api_premium
+            if not has_percent_sign and 0 < abs(premium_number) <= 1:
+                premium_number *= 100
+            return f"{premium_number:+.1f}% IV Premium"
+
+    implied = _volatility_as_percent(implied_value)
+    realized = _volatility_as_percent(realized_value)
+    if implied is None or realized is None:
+        return "N/A"
+
+    difference = implied - realized
+    return f"{difference:+.1f}% IV Premium"
+
+
+def _format_data_timestamp(data):
+    """Prefer API generatedAt; fall back to local retrieval time honestly."""
+    generated_at = data.get("generatedAt")
+    if generated_at:
+        try:
+            timestamp = datetime.fromisoformat(
+                str(generated_at).replace("Z", "+00:00")
+            )
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=timezone.utc)
+            wib = timezone(timedelta(hours=7))
+            local_timestamp = timestamp.astimezone(wib)
+            return f"Updated {local_timestamp.strftime('%d %b %Y, %H:%M WIB')}"
+        except (TypeError, ValueError):
+            pass
 
     wib = timezone(timedelta(hours=7))
-    now = datetime.now(timezone.utc).astimezone(wib)
+    retrieved_at = datetime.now(timezone.utc).astimezone(wib)
+    return f"Retrieved {retrieved_at.strftime('%d %b %Y, %H:%M WIB')}"
 
-    return (
-        f"📊 **{asset} GAMMA EXPOSURE**\n\n"
-        f"💰 Price: `${current_price:,.2f}`\n"
-        f"⚡ Net Gamma: `{metrics.get('netGamma')}`\n"
-        f"📈 Call Gamma: `{metrics.get('callGamma')}`\n"
-        f"📉 Put Gamma: `{metrics.get('putGamma')}`\n\n"
-        f"🎯 **Squeeze Levels**\n"
-        f"🟢 Support: `${squeeze.get('support')}`\n"
-        f"🔴 Resistance: `${squeeze.get('resistance')}`\n"
-        f"⚡ Breakout: `${squeeze.get('breakout')}`\n\n"
-        f"📊 Bias: `{metrics.get('bias')}`\n"
-        f"Put/Call Ratio: `{metrics.get('putCallRatio')}`\n\n"
-        f"🌊 Call Flow: `{flow.get('callFlow')}`\n"
-        f"🌊 Put Flow: `{flow.get('putFlow')}`\n\n"
-        f"📉 Realized Vol: `{volatility.get('realizedVol')}`\n"
-        f"📈 Implied Vol: `{volatility.get('impliedVol')}`\n\n"
-        f"⚠️ Delta Hedging: `{risk.get('deltaHedging')}`\n"
-        f"⚠️ Squeeze Risk: `{risk.get('squeezeRisk')}`\n"
-        f"⚠️ Pin Risk: `{risk.get('pinRisk')}`\n\n"
-        f"🕐 Updated: `{now.strftime('%d-%m-%Y %H:%M WIB')}`\n"
-        f"🔗 https://cryptogamma.io/dashboard/?asset={asset}"
+
+def build_message(asset, data):
+    metrics = data.get("metrics", {}) or {}
+    squeeze = data.get("squeezeLevels", {}) or {}
+    volatility = data.get("volatilityData", {}) or {}
+    flow = data.get("flowData", {}) or {}
+    risk = data.get("riskMetrics", {}) or {}
+
+    current_price = squeeze.get("currentPrice")
+    net_gamma = metrics.get("netGamma")
+
+    # Regime berasal dari bias API; label long/short gamma dihitung dari tanda Net GEX.
+    bias = _display_text(metrics.get("bias"))
+    net_gamma_number = _to_float(net_gamma)
+    if net_gamma_number is None:
+        gamma_regime = "Gamma Regime N/A"
+    elif net_gamma_number > 0:
+        gamma_regime = "Long Gamma"
+    elif net_gamma_number < 0:
+        gamma_regime = "Short Gamma"
+    else:
+        gamma_regime = "Neutral Gamma"
+
+    regime = gamma_regime if bias == "N/A" else f"{bias.upper()} ({gamma_regime})"
+
+    realized_vol = volatility.get("realizedVol")
+    implied_vol = volatility.get("impliedVol")
+    volatility_premium = _format_volatility_premium(
+        implied_vol,
+        realized_vol,
+        volatility.get("volPremium"),
     )
 
+    hedging_flow = risk.get("deltaHedging")
+    if hedging_flow in (None, ""):
+        call_flow = _display_text(flow.get("callFlow"))
+        put_flow = _display_text(flow.get("putFlow"))
+        if call_flow == "N/A" and put_flow == "N/A":
+            hedging_flow = "N/A"
+        else:
+            hedging_flow = f"Calls: {call_flow} / Puts: {put_flow}"
+
+    data_timestamp = _format_data_timestamp(data)
+
+    return (
+        f"{asset} OPTIONS GAMMA EXPOSURE (GEX)\n"
+        f"Price: {_format_price(current_price)}  |  Regime: {regime}\n\n"
+        f"GAMMA PROFILE\n"
+        f"• Net GEX: {_format_signed_currency(net_gamma)}  "
+        f"(Calls: {_format_signed_currency(metrics.get('callGamma'))} / "
+        f"Puts: {_format_signed_currency(metrics.get('putGamma'))})\n"
+        f"• Put/Call Ratio: {_format_ratio(metrics.get('putCallRatio'))}\n\n"
+        f"KEY STRIKE LEVELS\n"
+        f"• Breakout: {_format_price(squeeze.get('breakout'))}\n"
+        f"• Resistance: {_format_price(squeeze.get('resistance'))}\n"
+        f"• Support: {_format_price(squeeze.get('support'))}\n\n"
+        f"VOLATILITY & DEALER RISK\n"
+        f"• IV vs RV: {_format_volatility(implied_vol)} vs "
+        f"{_format_volatility(realized_vol)} ({volatility_premium})\n"
+        f"• Hedging Flow: {_display_text(hedging_flow)}\n"
+        f"• Squeeze Risk: {_display_text(risk.get('squeezeRisk'))}  |  "
+        f"Pin Risk: {_display_text(risk.get('pinRisk'))}\n\n"
+        f"{data_timestamp} • cryptogamma.io\n"
+        f"https://cryptogamma.io/dashboard/?asset={asset}"
+    )
 
 def load_old_messages():
     if not os.path.exists(MESSAGE_FILE):
