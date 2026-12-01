@@ -46,6 +46,7 @@ def estimate(asset, source, rows):
     puts = sum(v[1] for v in profile.values())
     return {
         'source': source, 'estimated': True,
+        'observedAt': datetime.now(timezone.utc).isoformat(),
         'metrics': {'netGamma': calls + puts, 'callGamma': calls, 'putGamma': puts,
                     'putCallRatio': put_oi / call_oi if call_oi else None},
         'squeezeLevels': {'currentPrice': sorted(prices)[len(prices)//2]},

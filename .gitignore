@@ -2,3 +2,4 @@
 __pycache__/
 *.pyc
 last_messages.json.tmp
+pages-output/

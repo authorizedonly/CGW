@@ -119,11 +119,45 @@ class SourcesTests(unittest.TestCase):
                 html = f.read()
             self.assertIn('plotly.js', html.lower())
             self.assertIn('2030-12-30', html)
-            self.assertIn('GEX negatif', html)
-            self.assertIn('GEX positif', html)
+            self.assertIn('GAMMA SURFACE', html)
+            self.assertIn('scatter3d', html)
             self.assertLess(os.path.getsize(path), 10 * 1024 * 1024)
         with self.assertRaises(ValueError):
             bot.create_interactive_3d('BTC', {}, 'unused.html')
+
+    def test_surface_grid_no_extrapolation_and_html_surface(self):
+        rows = [(100., 'C', 2., .01, 100., '2030-12-30'),
+                (120., 'P', 2., .01, 100., '2030-12-30'),
+                (110., 'C', 2., .01, 100., '2031-01-01'),
+                (120., 'P', 1., .01, 100., '2031-01-01')]
+        data = sources.estimate('BTC', 'Test', rows)
+        strikes, expiries, grid = bot.surface_grid(data)
+        self.assertEqual(list(strikes), [100, 110, 120])
+        self.assertTrue(__import__('math').isnan(grid[1][0]))
+        self.assertAlmostEqual(grid[0][1], 0)
+        with tempfile.TemporaryDirectory() as d:
+            path = bot.create_interactive_3d('BTC', data, os.path.join(d, '3d.html'))
+            with open(path, encoding='utf8') as f:
+                html = f.read()
+            self.assertIn('"type":"surface"', html)
+            self.assertIn('2031-01-01', html)
+
+    def test_pages_complete_and_incomplete(self):
+        data = sources.estimate('BTC', 'Test', [(100., 'C', 2., .01, 100., '2030-12-30')])
+        with tempfile.TemporaryDirectory() as d, patch.dict(os.environ, {'PAGES_OUTPUT_DIR': os.path.join(d, 'site')}), \
+             patch.object(bot, 'MESSAGE_FILE', os.path.join(d, 'ids.json')), \
+             patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook'), \
+             patch.object(bot, 'get_gamma_data', return_value=data), \
+             patch.object(bot, 'send_discord', return_value='new'), \
+             patch.object(bot, 'delete_message', return_value=True):
+            bot.main()
+            self.assertTrue(os.path.isfile(os.path.join(d, 'site', 'index.html')))
+            self.assertTrue(os.path.isfile(os.path.join(d, 'site', 'btc.html')))
+            self.assertTrue(os.path.isfile(os.path.join(d, 'site', 'eth.html')))
+            with patch.object(bot, 'get_3d_data', side_effect=[data, None]):
+                bot.main()
+            self.assertFalse(os.path.exists(os.path.join(d, 'site', 'index.html')))
+            self.assertFalse(os.path.exists(os.path.join(d, 'site', 'eth.html')))
 
     def test_main_sends_two_images_and_html(self):
         data = sources.estimate('BTC', 'Test', [(100., 'C', 2., .01, 100., '2030-12-30')])
