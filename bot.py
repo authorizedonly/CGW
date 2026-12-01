@@ -11,6 +11,8 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import plotly.graph_objects as go
+import numpy as np
+import shutil
 import sources
 
 API_TOKEN = os.getenv("CRYPTOGAMMA_API_TOKEN", "")
@@ -129,82 +131,96 @@ def create_chart(asset, data, filename):
     return filename
 
 
-def create_3d_chart(asset, data, filename):
-    """Draw observed strike/expiry cells; no interpolation or future forecast."""
+SURFACE_COLORS = [[0, '#461075'], [0.18, '#123cd3'], [0.36, '#12a6e8'],
+                  [0.5, '#36dca1'], [0.68, '#a7ed27'], [0.84, '#ffe229'], [1, '#f04b18']]
+
+
+def surface_grid(data):
+    """Interpolate between strikes within expiry, never extrapolate.
+
+    Expiries are equally spaced categories, not a forecast or elapsed time scale.
+    """
     cells = data.get('expiry_profile') or []
     if not cells:
         raise ValueError('No strike/expiry option data for 3D chart')
-    expiries = sorted({row['expiry'] for row in cells})[:8]
-    cells = [row for row in cells if row['expiry'] in expiries]
-    # Rank strikes by gross exposure so balanced net GEX is not discarded.
-    totals = {}
-    for row in cells:
-        totals[row['strike']] = totals.get(row['strike'], 0) + abs(row['call']) + abs(row['put'])
-    strikes = sorted(sorted(totals, key=totals.get, reverse=True)[:15])
-    cells = [row for row in cells if row['strike'] in strikes]
-    fig = plt.figure(figsize=(13, 8), layout='constrained')
-    ax = fig.add_subplot(111, projection='3d')
-    for row in cells:
-        value = (row['call'] + row['put']) / 1e6
-        ax.bar3d(strikes.index(row['strike']), expiries.index(row['expiry']), min(0, value),
-                 .65, .65, abs(value), color='#21a67a' if value >= 0 else '#e36565', shade=True)
-    ax.set_xticks(range(len(strikes)), [f'{strike:,.0f}' for strike in strikes], rotation=45, ha='right', fontsize=8)
-    ax.set_yticks(range(len(expiries)), expiries, fontsize=8)
-    ax.set_xlabel('Strike (USD)', labelpad=14)
-    ax.set_ylabel('Expiry (UTC)', labelpad=12)
-    ax.set_zlabel('Net GEX / 1% (USD millions)', labelpad=10)
-    ax.set_title(f"{asset} 3D GEX by strike and expiry • {data.get('source')}")
-    ax.view_init(elev=27, azim=-58)
-    fig.text(.02, .01, 'Current OI-based estimate; calls + / puts −. Not actual dealer positions or a forecast.\nNearest 8 expiries and 15 largest gross-GEX strikes; missing contracts are not interpolated.', fontsize=9)
+    expiries = sorted({row['expiry'] for row in cells})
+    all_strikes = sorted({row['strike'] for row in cells})
+    # Limit rendering cost while retaining observed strikes across the range.
+    indices = np.unique(np.linspace(0, len(all_strikes) - 1, min(120, len(all_strikes)), dtype=int))
+    strikes = np.array([all_strikes[i] for i in indices], dtype=float)
+    matrix = np.full((len(expiries), len(strikes)), np.nan)
+    for index, expiry in enumerate(expiries):
+        group = sorted((r['strike'], (r['call'] + r['put']) / 1e6) for r in cells if r['expiry'] == expiry)
+        x, z = zip(*group)
+        if len(x) == 1:
+            matrix[index, strikes == x[0]] = z[0]
+        else:
+            matrix[index] = np.interp(strikes, x, z, left=np.nan, right=np.nan)
+    return strikes, expiries, matrix
+
+
+def create_3d_chart(asset, data, filename):
+    strikes, expiries, matrix = surface_grid(data)
+    fig = plt.figure(figsize=(13, 8), facecolor='#0d1726')
+    ax = fig.add_subplot(111, projection='3d', facecolor='#0d1726')
+    valid = np.isfinite(matrix)
+    bound = max(float(np.nanmax(np.abs(matrix))), 1e-12)
+    from matplotlib.colors import LinearSegmentedColormap, Normalize
+    cmap = LinearSegmentedColormap.from_list('gamma', [c[1] for c in SURFACE_COLORS])
+    x, y = np.meshgrid(strikes, np.arange(len(expiries)))
+    if len(strikes) >= 2 and len(expiries) >= 2 and np.any(valid[:-1, :-1] & valid[1:, :-1] & valid[:-1, 1:] & valid[1:, 1:]):
+        ax.plot_surface(x, y, matrix, cmap=cmap, norm=Normalize(-bound, bound), linewidth=0, antialiased=True)
+    else:
+        ax.scatter(x[valid], y[valid], matrix[valid], c=matrix[valid], cmap=cmap, norm=Normalize(-bound, bound), s=35)
+    ticks = np.unique(np.linspace(0, len(expiries)-1, min(8, len(expiries)), dtype=int))
+    ax.set_yticks(ticks, [expiries[i] for i in ticks], fontsize=8)
+    ax.set_xlabel('Strike (USD)', color='white', labelpad=12)
+    ax.set_ylabel('Expiry (UTC, urutan)', color='white', labelpad=15)
+    ax.set_zlabel('Net GEX / 1% (USD juta)', color='white', labelpad=10)
+    ax.set_title(f"{asset} • GAMMA SURFACE • {data.get('source')}\n{_format_data_timestamp(data)}", color='white')
+    ax.tick_params(colors='white', labelsize=8)
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.pane.set_facecolor((.05, .09, .15, 1))
+    ax.view_init(elev=23, azim=-58)
+    fig.text(.03, .025, 'Estimasi OI saat ini, bukan posisi dealer atau prediksi. Surface diinterpolasi di antara strike dan expiry; tidak diekstrapolasi.\nExpiry berjarak sama berdasarkan urutan. Call positif, put negatif.', color='white', fontsize=9)
     try:
-        fig.savefig(filename, dpi=120)
+        fig.savefig(filename, dpi=120, facecolor=fig.get_facecolor())
     finally:
         plt.close(fig)
     return filename
 
 
-
 def create_interactive_3d(asset, data, filename):
-    """Standalone 3D option-chain visualization of measured expiry/strike cells."""
-    cells = data.get('expiry_profile') or []
-    if not cells:
-        raise ValueError('No strike/expiry option data for interactive chart')
-    expiries = sorted({row['expiry'] for row in cells})
-    expiry_index = {expiry: index for index, expiry in enumerate(expiries)}
-    fig = go.Figure()
-    # Vertical lines and hoverable tips for each observed cell, without creating
-    # synthetic points between strikes or expirations.
-    for label, positive, color in (('GEX positif', True, '#22c992'), ('GEX negatif', False, '#f36c76')):
-        selected = [row for row in cells if ((row['call'] + row['put']) >= 0) == positive]
-        if not selected:
-            continue
-        xs, ys, zs = [], [], []
-        for row in selected:
-            x, y, z = row['strike'], expiry_index[row['expiry']], (row['call'] + row['put']) / 1e6
-            xs.extend([x, x, None]); ys.extend([y, y, None]); zs.extend([0, z, None])
-        fig.add_trace(go.Scatter3d(x=xs, y=ys, z=zs, mode='lines', line={'color': color, 'width': 5},
-                                   hoverinfo='skip', showlegend=False))
-        fig.add_trace(go.Scatter3d(
-            x=[r['strike'] for r in selected], y=[expiry_index[r['expiry']] for r in selected],
-            z=[(r['call'] + r['put']) / 1e6 for r in selected], mode='markers',
-            marker={'size': 3, 'color': color}, name=label,
-            customdata=[[r['expiry'], r['call'], r['put']] for r in selected],
-            hovertemplate='Strike: $%{x:,.0f}<br>Expiry: %{customdata[0]} UTC<br>'
-                          'Net GEX: $%{z:,.4f} juta / 1%<br>'
-                          'Call: $%{customdata[1]:,.0f}<br>Put: $%{customdata[2]:,.0f}<extra></extra>'))
-    fig.update_layout(
-        title=f"{asset} • GEX 3D interaktif • {data.get('source', 'Unknown')}",
-        template='plotly_dark', margin={'l': 0, 'r': 0, 't': 70, 'b': 90},
-        scene={'xaxis_title': 'Strike (USD)', 'yaxis': {'title': 'Expiry (UTC, urutan)',
-                'tickmode': 'array', 'tickvals': list(range(len(expiries))), 'ticktext': expiries},
-               'zaxis_title': 'Net GEX / 1% (USD juta)'},
-        annotations=[{'text': 'Estimasi OI saat ini: call + / put −; bukan posisi dealer aktual atau prediksi. '
-                              'Sumbu expiry berjarak sama, bukan skala waktu.',
-                      'xref': 'paper', 'yref': 'paper', 'x': .5, 'y': -.12,
-                      'showarrow': False, 'font': {'size': 11}}])
-    # Bundle plotly.js so the downloaded file works offline; no remote assets.
-    fig.write_html(filename, include_plotlyjs=True, full_html=True,
-                   config={'responsive': True, 'displaylogo': False})
+    strikes, expiries, matrix = surface_grid(data)
+    bound = max(float(np.nanmax(np.abs(matrix))), 1e-12)
+    # A surface needs at least one complete 2x2 region. Sparse chains remain
+    # visible as observed/interpolated points rather than a fabricated surface.
+    valid = np.isfinite(matrix)
+    has_surface = len(strikes) >= 2 and len(expiries) >= 2 and np.any(valid[:-1, :-1] & valid[1:, :-1] & valid[:-1, 1:] & valid[1:, 1:])
+    if has_surface:
+        trace = go.Surface(x=strikes.tolist(), y=list(range(len(expiries))), z=matrix.tolist(),
+                           colorscale=SURFACE_COLORS, cmin=-bound, cmax=bound, connectgaps=False,
+                           colorbar={'title': 'USD juta / 1%'},
+                           customdata=[[expiry] * len(strikes) for expiry in expiries],
+                           hovertemplate='Strike: $%{x:,.0f}<br>Expiry: %{customdata} UTC<br>Net GEX: $%{z:,.3f} juta / 1%<extra></extra>')
+    else:
+        cells = data['expiry_profile']
+        index = {expiry: i for i, expiry in enumerate(expiries)}
+        trace = go.Scatter3d(x=[r['strike'] for r in cells], y=[index[r['expiry']] for r in cells],
+                             z=[(r['call'] + r['put']) / 1e6 for r in cells], mode='markers',
+                             marker={'size': 4, 'color': [(r['call'] + r['put']) / 1e6 for r in cells],
+                                     'colorscale': SURFACE_COLORS, 'cmin': -bound, 'cmax': bound, 'showscale': True},
+                             customdata=[r['expiry'] for r in cells],
+                             hovertemplate='Strike: $%{x:,.0f}<br>Expiry: %{customdata}<br>Net GEX: $%{z:,.3f} juta / 1%<extra></extra>')
+    fig = go.Figure(trace)
+    fig.update_layout(title=f"{asset} • GAMMA SURFACE • {data.get('source', 'Unknown')}<br><sup>{_format_data_timestamp(data)}</sup>",
+        template='plotly_dark', margin={'l': 0, 'r': 0, 't': 80, 'b': 90},
+        scene={'xaxis_title': 'Strike (USD)', 'yaxis': {'title': 'Expiry (UTC, urutan)', 'tickmode': 'array',
+               'tickvals': list(range(len(expiries))), 'ticktext': expiries}, 'zaxis_title': 'Net GEX / 1% (USD juta)'},
+        annotations=[{'text': 'Estimasi OI; call + / put −. Bukan posisi dealer aktual atau prediksi.<br>'
+                              'Surface interpolasi antar strike dan expiry; tanpa ekstrapolasi. Expiry berjarak sama.',
+                      'xref': 'paper', 'yref': 'paper', 'x': .5, 'y': -.13, 'showarrow': False, 'font': {'size': 11}}])
+    fig.write_html(filename, include_plotlyjs=True, full_html=True, config={'responsive': True, 'displaylogo': False})
     return filename
 
 def get_3d_data(asset, data):
@@ -324,7 +340,7 @@ def _format_volatility_premium(implied_value, realized_value, api_premium=None):
 
 def _format_data_timestamp(data):
     """Prefer API generatedAt; fall back to local retrieval time honestly."""
-    generated_at = data.get("generatedAt")
+    generated_at = data.get("generatedAt") or data.get("observedAt")
     if generated_at:
         try:
             timestamp = datetime.fromisoformat(
@@ -334,7 +350,7 @@ def _format_data_timestamp(data):
                 timestamp = timestamp.replace(tzinfo=timezone.utc)
             wib = timezone(timedelta(hours=7))
             local_timestamp = timestamp.astimezone(wib)
-            return f"Updated {local_timestamp.strftime('%d %b %Y, %H:%M WIB')}"
+            return f"{'Retrieved' if data.get('observedAt') else 'Updated'} {local_timestamp.strftime('%d %b %Y, %H:%M WIB')}"
         except (TypeError, ValueError):
             pass
 
@@ -461,6 +477,15 @@ def send_discord(asset, message, image_paths):
 def main():
     if not DISCORD_WEBHOOK_URL:
         raise RuntimeError('DISCORD_WEBHOOK_URL is required')
+    pages_dir = os.getenv('PAGES_OUTPUT_DIR')
+    pages_base = os.getenv('PAGES_BASE_URL', '').rstrip('/')
+    pages_ready = set()
+    if pages_dir:
+        os.makedirs(pages_dir, exist_ok=True)
+        for name in ('btc.html', 'eth.html', 'index.html'):
+            path = os.path.join(pages_dir, name)
+            if os.path.exists(path):
+                os.remove(path)
     state = load_old_messages()
     failed = False
     succeeded = []
@@ -487,6 +512,11 @@ def main():
                         interactive = create_interactive_3d(asset, data_3d, os.path.join(directory, f'{asset.lower()}_gamma_3d_interaktif.html'))
                         charts.append(interactive)
                         message += " Unduh file HTML dan buka di browser untuk memutar dan zoom."
+                        if pages_dir:
+                            shutil.copyfile(interactive, os.path.join(pages_dir, f'{asset.lower()}.html'))
+                            pages_ready.add(asset)
+                        if pages_base:
+                            message += f"\nHalaman interaktif terbaru (setelah deploy): {pages_base}/{asset.lower()}.html"
                     except Exception as exc:
                         print(f"{asset}: interactive chart unavailable: {type(exc).__name__}")
                         message += " Model interaktif tidak tersedia pada pembaruan ini."
@@ -515,6 +545,10 @@ def main():
         save_message_ids(state)
         state['pending'] = [mid for mid in state['pending'] if not delete_message(mid)]
         save_message_ids(state)
+    if pages_dir and pages_ready == set(ASSETS):
+        index = """<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CGW Gamma Surface</title><style>body{font:18px system-ui;background:#101827;color:#e7edf5;max-width:720px;margin:10vh auto;padding:24px}a{color:#54deb4;display:inline-block;margin:12px 24px 12px 0}small{color:#bbc9da}</style><h1>CGW • Gamma Surface</h1><p>Model 3D interaktif BTC dan ETH dari snapshot workflow terakhir.</p><p><a href="btc.html">Buka BTC →</a><a href="eth.html">Buka ETH →</a></p><p><small>Estimasi OI, bukan posisi dealer aktual atau prediksi. Periksa waktu pada masing-masing grafik; halaman tidak real-time.</small></p></html>"""
+        with open(os.path.join(pages_dir, 'index.html'), 'w', encoding='utf-8') as file:
+            file.write(index)
     if failed:
         raise SystemExit(1)
 
