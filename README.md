@@ -1,75 +1,36 @@
-# CGW — CryptoGammaWall Discord Bot
+# CGW — Crypto Gamma Discord Bot
 
-Automated bot that retrieves BTC and ETH Gamma Exposure data from CryptoGamma, captures the dashboard, and publishes the latest updates to Discord.
+Bot mengirim laporan BTC dan ETH beserta **gambar PNG** ke Discord. Gambar dibuat secara lokal dari data yang berhasil diambil, jadi tidak bergantung pada screenshot dashboard.
 
-## Features
+## Sumber data dan keterbatasan
 
-- BTC & ETH Gamma Exposure
-- Automated dashboard screenshots
-- Discord Webhook integration
-- Automatic deletion of previous updates
-- GitHub Actions automation
-- No local machine required
+Untuk setiap aset bot mencoba sumber secara berurutan:
 
-## How It Works
+1. [CryptoGamma](https://cryptogamma.io/api-docs/) (hanya bila token dikonfigurasi).
+2. [Deribit](https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency): options inverse BTC/ETH, OI dan mark IV; gamma dihitung dengan Black–Scholes, suku bunga nol, dan waktu expiry 08:00 UTC.
+3. [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers): gamma dan OI options publik.
 
-```text
-CryptoGamma
-     ↓
-   bot.py
-     ↓
-Dashboard Screenshot
-     ↓
-Discord Webhook
-     ↓
-Discord Channel
+Fallback menggunakan estimasi **gamma × OI × harga² × 1%** dalam USD per pergerakan 1%, dengan asumsi call positif dan put negatif. OI tidak menunjukkan arah posisi dealer: ini bukan posisi dealer aktual atau pengganti identik untuk metodologi CryptoGamma. Hanya mencakup bursa yang dipakai, bukan seluruh pasar; data dan hasil antar sumber tidak harus sama. Nilai yang tidak tersedia ditampilkan sebagai N/A, bukan ditebak. Gambar fallback menampilkan 20 strike terbesar berdasarkan gross GEX; angka total mencakup seluruh kontrak yang valid. Grafik CryptoGamma menampilkan metrik API, bukan screenshot situs. Tidak ada saran investasi.
 
-Each run:
+## Konfigurasi
 
-Deletes the previous BTC and ETH messages.
-Retrieves the latest CryptoGamma data.
-Captures the BTC and ETH dashboards.
-Sends both updates to Discord.
-Saves the latest Discord message IDs.
-Project Structure
-CGW/
-├── .github/
-│   └── workflows/
-│       └── gamma.yml
-├── bot.py
-├── requirements.txt
-├── last_messages.json
-└── README.md
-Requirements
-Python 3.12+
-CryptoGamma API Token
-Discord Webhook
-GitHub Actions
-Environment Variables
+Python 3.12 direkomendasikan. Atur GitHub Actions Secrets:
 
-Configure these as GitHub Actions Secrets:
+- `DISCORD_WEBHOOK_URL` (wajib; webhook harus memiliki izin mengirim dan menghapus pesannya).
+- `CRYPTOGAMMA_API_TOKEN` (opsional; token gratis diperoleh melalui CryptoGamma). Jika token kedaluwarsa atau API gagal, fallback otomatis dicoba.
 
-CRYPTOGAMMA_API_TOKEN
-DISCORD_WEBHOOK_URL
+Jangan commit token atau URL webhook. Jalankan lokal:
 
-Never commit API tokens or webhook URLs to the repository.
+```sh
+python -m venv .venv
+. .venv/bin/activate
+pip install -r requirements.txt
+export DISCORD_WEBHOOK_URL='...'
+# export CRYPTOGAMMA_API_TOKEN='...'
+python bot.py
+python -m unittest discover -s tests
+```
 
-Schedule
+Workflow berjalan pukul 08:17 dan 20:17 WIB dan bisa dijalankan manual. Jadwal GitHub Actions dapat terlambat. Pesan lama hanya dihapus setelah penggantinya terkirim; kegagalan satu aset tidak menghalangi aset lain. ID yang gagal dihapus disimpan untuk dicoba lagi, dan workflow menyimpan perubahan ID bahkan jika salah satu aset gagal. Pengiriman dan penyimpanan ID tidak dapat dijamin atomik jika proses terputus tepat setelah Discord menerima pesan.
 
-The bot is configured to update twice daily:
-
-Time (WIB)	Update
-08:05	BTC + ETH
-20:05	BTC + ETH
-
-The workflow can also be triggered manually through GitHub Actions.
-
-Data Source
-
-CryptoGamma
-
-CGW only retrieves and distributes the available CryptoGamma data. It does not execute trades.
-
-License
-
-For personal research and automation purposes.
+Jika semua sumber gagal, bot mempertahankan pesan lama dan workflow gagal. Periksa log Actions untuk status tiap sumber; pastikan API token valid dan akses ke bursa tidak diblokir secara geografis. Jika gambar gagal dibuat atau Discord menolak kiriman, pesan lama juga dipertahankan. Sandbox pengembangan mungkin tidak bisa mengakses endpoint eksternal; uji live melalui workflow di lingkungan yang memiliki akses.
