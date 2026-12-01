@@ -20,6 +20,32 @@ class SourcesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sources.estimate('BTC', 'Test', [])
 
+    @patch('bot.requests.get')
+    def test_cryptogamma_rejects_empty_snapshot_and_tries_fallback(self, get):
+        get.return_value.json.return_value = {
+            'metrics': {'netGamma': 0, 'callGamma': 0, 'putGamma': 0},
+            'squeezeLevels': {'currentPrice': 0}}
+        fallback = sources.estimate('BTC', 'Deribit', [(100., 'C', 2., .01, 100.)])
+        with patch.object(bot, 'API_TOKEN', 'token'), patch.object(bot.sources, 'deribit', return_value=fallback):
+            self.assertEqual(bot.get_gamma_data('BTC')['source'], 'Deribit')
+
+    @patch('bot.requests.get')
+    def test_cryptogamma_valid_zero_net_and_staleness(self, get):
+        snapshot = {'metrics': {'netGamma': 0, 'callGamma': 100, 'putGamma': -100},
+                    'squeezeLevels': {'currentPrice': 100}}
+        get.return_value.json.return_value = snapshot
+        self.assertEqual(bot.get_cryptogamma('BTC')['source'], 'CryptoGamma')
+        snapshot['generatedAt'] = '2020-01-01T00:00:00Z'
+        with self.assertRaises(ValueError):
+            bot.get_cryptogamma('BTC')
+        snapshot['generatedAt'] = 'invalid'
+        with self.assertRaises(ValueError):
+            bot.get_cryptogamma('BTC')
+
+    def test_empty_fallback_gamma_rejected(self):
+        with self.assertRaises(ValueError):
+            sources.estimate('BTC', 'Test', [(100., 'C', 2., 0., 100.)])
+
     @patch('sources.get_json')
     def test_bybit(self, get):
         get.return_value = {'retCode': 0, 'result': {'list': [
@@ -59,6 +85,7 @@ class SourcesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, patch.object(bot, 'MESSAGE_FILE', os.path.join(d, 'ids.json')), \
              patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook'), \
              patch.object(bot, 'get_gamma_data', side_effect=[data, RuntimeError('failure')]), \
+             patch.object(bot, 'get_3d_data', return_value=None), \
              patch.object(bot, 'send_discord', return_value='newbtc'), \
              patch.object(bot, 'delete_message', return_value=False):
             bot.save_message_ids({'BTC': 'oldbtc', 'ETH': 'oldeth'})
@@ -68,6 +95,65 @@ class SourcesTests(unittest.TestCase):
             self.assertEqual(state['BTC'], 'newbtc')
             self.assertEqual(state['ETH'], 'oldeth')
             self.assertEqual(state['pending'], ['oldbtc'])
+
+    def test_3d_aggregation_and_image(self):
+        data = sources.estimate('BTC', 'Test', [
+            (100., 'C', 2., .01, 100., '2030-12-30'),
+            (100., 'P', 1., .01, 100., '2030-12-30'),
+            (110., 'C', 3., .01, 100., '2031-01-01')])
+        self.assertEqual(data['expiry_profile'][0]['call'] + data['expiry_profile'][0]['put'], 1.)
+        with tempfile.TemporaryDirectory() as d:
+            path = bot.create_3d_chart('BTC', data, os.path.join(d, '3d.png'))
+            with open(path, 'rb') as f:
+                self.assertEqual(f.read(8), b'\x89PNG\r\n\x1a\n')
+        with self.assertRaises(ValueError):
+            bot.create_3d_chart('BTC', {}, 'unused.png')
+
+    def test_interactive_html(self):
+        data = sources.estimate('BTC', 'Test', [
+            (100., 'C', 2., .01, 100., '2030-12-30'),
+            (110., 'P', 1., .01, 100., '2031-01-01')])
+        with tempfile.TemporaryDirectory() as d:
+            path = bot.create_interactive_3d('BTC', data, os.path.join(d, '3d.html'))
+            with open(path, encoding='utf8') as f:
+                html = f.read()
+            self.assertIn('plotly.js', html.lower())
+            self.assertIn('2030-12-30', html)
+            self.assertIn('GEX negatif', html)
+            self.assertIn('GEX positif', html)
+            self.assertLess(os.path.getsize(path), 10 * 1024 * 1024)
+        with self.assertRaises(ValueError):
+            bot.create_interactive_3d('BTC', {}, 'unused.html')
+
+    def test_main_sends_two_images_and_html(self):
+        data = sources.estimate('BTC', 'Test', [(100., 'C', 2., .01, 100., '2030-12-30')])
+        with tempfile.TemporaryDirectory() as d, patch.object(bot, 'MESSAGE_FILE', os.path.join(d, 'ids.json')), \
+             patch.object(bot, 'ASSETS', ['BTC']), \
+             patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook'), \
+             patch.object(bot, 'get_gamma_data', return_value=data), \
+             patch.object(bot, 'send_discord', return_value='new') as send:
+            bot.main()
+            attachments = send.call_args.args[2]
+            self.assertEqual(len(attachments), 3)
+            self.assertTrue(attachments[0].endswith('_gamma.png'))
+            self.assertTrue(attachments[1].endswith('_gamma_3d.png'))
+            self.assertTrue(attachments[2].endswith('_gamma_3d_interaktif.html'))
+
+    @patch('bot.requests.post')
+    @patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook')
+    def test_html_content_type(self, post):
+        post.return_value.json.return_value = {'id': '1'}
+        with tempfile.NamedTemporaryFile(suffix='.html') as html:
+            bot.send_discord('BTC', 'hello', [html.name])
+        self.assertEqual(post.call_args.kwargs['files']['files[0]'][2], 'text/html')
+
+    @patch('bot.requests.post')
+    @patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook')
+    def test_two_attachments(self, post):
+        post.return_value.json.return_value = {'id': '1'}
+        with tempfile.NamedTemporaryFile() as a, tempfile.NamedTemporaryFile() as b:
+            bot.send_discord('BTC', 'hello', [a.name, b.name])
+        self.assertEqual(set(post.call_args.kwargs['files']), {'files[0]', 'files[1]'})
 
     @patch('bot.requests.post')
     @patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook?thread_id=123')
