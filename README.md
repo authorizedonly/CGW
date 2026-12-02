@@ -14,6 +14,16 @@ Fallback menggunakan estimasi **gamma × OI × harga² × 1%** dalam USD per per
 
 Untuk 3D, bot menggunakan option chain Deribit atau Bybit karena snapshot CryptoGamma hanya menyediakan metrik agregat; sumber grafik 3D disebutkan terpisah. Surface menunjukkan estimasi saat ini, bukan prediksi masa depan: strike disampling maksimal 120 titik, data diinterpolasi dalam rentang strike masing-masing expiry dan permukaan menghubungkan expiry yang berdekatan. Tidak ada ekstrapolasi di luar rentang strike expiry; sel kosong tetap kosong. Nilai di antara titik adalah visualisasi, bukan pengamatan. Sumbu expiry berjarak sama menurut urutan tanggal, bukan menurut selang waktu. Jika data terlalu jarang untuk surface, titik ditampilkan sebagai gantinya. Jika data 3D tidak tersedia, grafik 2D tetap dikirim dengan keterangan. Tidak ada saran investasi.
 
+### Cara membaca laporan fallback
+
+- **Kesimpulan** adalah skenario berdasarkan tanda estimasi net GEX, bukan prediksi harga naik/turun. Skenario peredaman atau penguatan gerak hanya berlaku jika asumsi arah posisi dealer benar; OI publik tidak mengungkapnya.
+- **Strike pantauan**: put gamma terbesar di bawah harga dan call gamma terbesar di atas harga, dijumlahkan lintas expiry pada bursa yang dipakai. Ini konsentrasi, bukan support/resistance atau breakout pasti. Jika tidak ada data di suatu sisi, sisi tersebut ditandai tidak tersedia.
+- **IV ATM terdekat** memakai mark IV dari opsi pada expiry terdekat dan strike paling dekat harga; bila call dan put tersedia pada strike tersebut nilainya dirata-ratakan berbobot OI. Deribit mengirim IV dalam persen; Bybit dalam desimal.
+- **RV 7 hari** dihitung dari standar deviasi sampel log-return per jam indeks Deribit, dianualisasi dengan √(365 × 24). Riwayat yang tidak lengkap, tidak per jam, atau kedaluwarsa ditolak. Sumber RV adalah Deribit walaupun opsi berasal dari Bybit. Selisih IV − RV dinyatakan dalam poin persentase; tenor IV bisa berbeda dari jendela RV dan tidak otomatis menunjukkan sinyal arah.
+- OI tidak mengungkap **hedging flow aktual, squeeze risk, pin risk, atau breakout**. Bot menandainya tidak tersedia, bukan membuat angka atau label palsu. Sumber yang gagal dapat menyebabkan IV/RV tidak tersedia juga.
+
+Referensi: [Deribit book summary](https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency), [Deribit index history](https://docs.deribit.com/api-reference/market-data/public-get_index_chart_data), [Bybit option tickers](https://bybit-exchange.github.io/docs/v5/market/tickers), dan [penjelasan keterbatasan OI serta dealer gamma](https://structurelens.com/learn/bitcoin-options-open-interest).
+
 ## Halaman interaktif dengan tautan tetap
 
 Workflow menyiapkan [halaman BTC dan ETH](https://authorizedonly.github.io/CGW/) melalui GitHub Pages; link tersebut **baru aktif setelah Pages dikonfigurasi dan deployment sukses**. Di repository pilih **Settings → Pages → Build and deployment → Source: GitHub Actions**. Pages di repository privat bergantung pada paket dan pengaturan GitHub; bila tidak tersedia, gunakan file HTML yang dikirim Discord atau hosting lain. Cek pengaturan visibilitas dan akses terlebih dahulu: **GitHub Pages dapat mempublikasikan data secara publik**. File yang dipublikasikan hanya berisi grafik, bukan secret atau webhook.

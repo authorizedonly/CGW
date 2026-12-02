@@ -1,4 +1,7 @@
 import json
+import math
+from datetime import datetime, timedelta, timezone
+from unittest.mock import Mock
 import os
 import tempfile
 import unittest
@@ -20,8 +23,9 @@ class SourcesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             sources.estimate('BTC', 'Test', [])
 
+    @patch('bot.sources.realized_volatility_7d', return_value=40)
     @patch('bot.requests.get')
-    def test_cryptogamma_rejects_empty_snapshot_and_tries_fallback(self, get):
+    def test_cryptogamma_rejects_empty_snapshot_and_tries_fallback(self, get, rv):
         get.return_value.json.return_value = {
             'metrics': {'netGamma': 0, 'callGamma': 0, 'putGamma': 0},
             'squeezeLevels': {'currentPrice': 0}}
@@ -45,6 +49,64 @@ class SourcesTests(unittest.TestCase):
     def test_empty_fallback_gamma_rejected(self):
         with self.assertRaises(ValueError):
             sources.estimate('BTC', 'Test', [(100., 'C', 2., 0., 100.)])
+
+    def test_conclusions_and_gamma_levels(self):
+        rows = [(90., 'P', 10., .01, 100., '2030-12-30', 50.),
+                (95., 'P', 2., .01, 100., '2030-12-30', 60.),
+                (105., 'C', 20., .01, 100., '2030-12-30', 55.),
+                (110., 'C', 3., .01, 100., '2030-12-30', 50.)]
+        data = sources.estimate('BTC', 'Deribit', rows)
+        self.assertEqual(bot.gamma_concentrations(data), (90., 105.))
+        self.assertEqual(data['volatilityData']['ivStrike'], 95.)
+        self.assertEqual(data['volatilityData']['impliedVol'], '60.000000%')
+        data['volatilityData']['realizedVol'] = '40%'
+        msg = bot.build_message('BTC', data)
+        self.assertIn('KESIMPULAN', msg)
+        self.assertIn('meredam gerak', msg)
+        self.assertIn('$90', msg)
+        self.assertIn('$105', msg)
+        self.assertIn('+20.0 poin persentase', msg)
+        self.assertIn('bukan prediksi naik/turun', msg)
+        self.assertNotIn('Breakout: N/A', msg)
+        self.assertLess(len(msg) + 400, 2000)
+        negative = sources.estimate('BTC', 'Test', [(90., 'P', 10., .01, 100.)])
+        self.assertIn('memperbesar gerak', bot.build_message('BTC', negative))
+        self.assertEqual(bot.gamma_concentrations(negative), (90., None))
+        self.assertIn('tidak ada data', bot.build_message('BTC', negative))
+
+    def test_nearest_expiry_iv_converts_units(self):
+        with patch('sources.get_json') as get:
+            get.return_value = {'retCode': 0, 'result': {'list': [
+                {'symbol': 'BTC-30DEC30-100-C', 'indexPrice': '100', 'gamma': '.01',
+                 'openInterest': '2', 'markIv': '.7567'},
+                {'symbol': 'BTC-30DEC30-100-P', 'indexPrice': '100', 'gamma': '.01',
+                 'openInterest': '1', 'markIv': '.6067'}]}}
+            data = sources.bybit('BTC')
+            self.assertEqual(data['volatilityData']['impliedVol'], '70.670000%')
+
+    @patch('sources.get_json')
+    def test_realized_volatility_validates_hourly_window(self, get):
+        now = datetime(2030, 1, 8, tzinfo=timezone.utc)
+        end = int(now.timestamp() * 1000)
+        points = [[end - (168-i)*3600000, 100 * math.exp(.001 * i + .01 * (i % 2))] for i in range(169)]
+        get.return_value = {'result': points}
+        expected = __import__('statistics').stdev([math.log(b[1]/a[1]) for a,b in zip(points, points[1:])]) * math.sqrt(365*24)*100
+        self.assertAlmostEqual(sources.realized_volatility_7d('BTC', now), expected)
+        get.return_value = {'result': points[20:]}
+        with self.assertRaises(ValueError):
+            sources.realized_volatility_7d('BTC', now)
+        get.return_value = {'result': points[:30] + points[31:]}
+        with self.assertRaises(ValueError):
+            sources.realized_volatility_7d('BTC', now)
+
+    @patch('bot.sources.realized_volatility_7d', side_effect=requests.Timeout())
+    @patch('bot.sources.deribit')
+    @patch('bot.API_TOKEN', '')
+    def test_rv_failure_preserves_fallback(self, deribit, rv):
+        deribit.return_value = sources.estimate('BTC', 'Deribit', [(100., 'C', 2., .01, 100.)])
+        data = bot.get_gamma_data('BTC')
+        self.assertNotIn('realizedVol', data['volatilityData'])
+        self.assertIn('RV 7 hari: tidak tersedia', bot.build_message('BTC', data))
 
     @patch('sources.get_json')
     def test_bybit(self, get):
