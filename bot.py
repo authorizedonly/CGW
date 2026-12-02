@@ -34,6 +34,13 @@ def get_gamma_data(asset):
     for name, fetch in providers:
         try:
             data = fetch()
+            if data.get('estimated'):
+                try:
+                    rv = sources.realized_volatility_7d(asset)
+                    data.setdefault('volatilityData', {})['realizedVol'] = f'{rv:.6f}%'
+                    data['volatilityData']['realizedSource'] = 'Deribit index 7d hourly'
+                except (requests.RequestException, ValueError, KeyError, TypeError, OverflowError) as exc:
+                    print(f"{asset}: RV unavailable: {type(exc).__name__}")
             print(f"{asset}: using {name}")
             return data
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
@@ -359,70 +366,86 @@ def _format_data_timestamp(data):
     return f"Retrieved {retrieved_at.strftime('%d %b %Y, %H:%M WIB')}"
 
 
+def gamma_concentrations(data):
+    """Strongest put gamma below and call gamma above spot, not S/R predictions."""
+    price = _to_float((data.get('squeezeLevels') or {}).get('currentPrice'))
+    if price is None or price <= 0:
+        return None, None
+    below, above = [], []
+    for row in data.get('profile') or []:
+        if not isinstance(row, dict):
+            continue
+        strike, call, put = (_to_float(row.get(k)) for k in ('strike', 'call', 'put'))
+        if strike is None or strike <= 0:
+            continue
+        if strike < price and put is not None and put < 0:
+            below.append((abs(put), strike))
+        if strike > price and call is not None and call > 0:
+            above.append((call, strike))
+    # Tie goes to the strike nearest spot, for deterministic output.
+    put_wall = max(below, key=lambda p: (p[0], p[1]))[1] if below else None
+    call_wall = max(above, key=lambda p: (p[0], -p[1]))[1] if above else None
+    return put_wall, call_wall
+
+
 def build_message(asset, data):
-    metrics = data.get("metrics", {}) or {}
-    squeeze = data.get("squeezeLevels", {}) or {}
-    volatility = data.get("volatilityData", {}) or {}
-    flow = data.get("flowData", {}) or {}
-    risk = data.get("riskMetrics", {}) or {}
-
-    current_price = squeeze.get("currentPrice")
-    net_gamma = metrics.get("netGamma")
-
-    # Regime berasal dari bias API; label long/short gamma dihitung dari tanda Net GEX.
-    bias = _display_text(metrics.get("bias"))
-    net_gamma_number = _to_float(net_gamma)
-    if net_gamma_number is None:
-        gamma_regime = "Gamma Regime N/A"
-    elif net_gamma_number > 0:
-        gamma_regime = "Long Gamma"
-    elif net_gamma_number < 0:
-        gamma_regime = "Short Gamma"
+    metrics = data.get('metrics') or {}
+    squeeze = data.get('squeezeLevels') or {}
+    volatility = data.get('volatilityData') or {}
+    risk = data.get('riskMetrics') or {}
+    price = squeeze.get('currentPrice')
+    net = _to_float(metrics.get('netGamma'))
+    is_estimate = bool(data.get('estimated'))
+    if net is None:
+        regime, insight = 'tidak tersedia', 'Data gamma belum cukup untuk membaca kondisi.'
+    elif net > 0:
+        regime = 'positif (estimasi)' if is_estimate else 'positif (sumber)'
+        insight = ('Jika dealer benar-benar long gamma, hedging dapat meredam gerak; '
+                   'ini skenario, bukan prediksi naik/turun.')
+    elif net < 0:
+        regime = 'negatif (estimasi)' if is_estimate else 'negatif (sumber)'
+        insight = ('Jika dealer benar-benar short gamma, hedging dapat memperbesar gerak '
+                   'ke dua arah; bukan prediksi naik/turun.')
     else:
-        gamma_regime = "Neutral Gamma"
+        regime, insight = 'netral', 'Net GEX mendekati seimbang; arah harga tidak bisa disimpulkan.'
 
-    regime = gamma_regime if bias == "N/A" else f"{bias.upper()} ({gamma_regime})"
+    lines = [f"{asset} OPTIONS GAMMA EXPOSURE (GEX)",
+             f"Harga: {_format_price(price)} | Net GEX: {_format_signed_currency(net)} ({regime})",
+             f"Call: {_format_signed_currency(metrics.get('callGamma'))} | Put: {_format_signed_currency(metrics.get('putGamma'))} | {'Put/Call OI' if is_estimate else 'Put/Call (sumber)'}: {_format_ratio(metrics.get('putCallRatio'))}", '',
+             'KESIMPULAN', insight]
+    if is_estimate:
+        lower, upper = gamma_concentrations(data)
+        lines.extend(['', 'STRIKE UNTUK DIPANTAU (konsentrasi gamma)',
+                      f"• Put terbesar di bawah harga: {_format_price(lower) if lower is not None else 'tidak ada data'}",
+                      f"• Call terbesar di atas harga: {_format_price(upper) if upper is not None else 'tidak ada data'}"])
+        if lower is not None and upper is not None:
+            lines.append(f"• Pantau respons harga di {_format_price(lower)} dan {_format_price(upper)}; menembus level bukan konfirmasi arah.")
+        elif lower is not None or upper is not None:
+            lines.append('• Hanya satu sisi teridentifikasi; tunggu konfirmasi dari pergerakan harga.')
+        lines.append('• Ini bukan support/resistance pasti; breakout tidak dapat disimpulkan dari OI saja.')
+    else:
+        lines.extend(['', 'LEVEL DARI SUMBER',
+                      f"• Support: {_format_price(squeeze.get('support'))} | Resistance: {_format_price(squeeze.get('resistance'))} | Breakout: {_format_price(squeeze.get('breakout'))}",
+                      '• Level model sumber; bukan jaminan harga akan memantul atau menembus.'])
 
-    realized_vol = volatility.get("realizedVol")
-    implied_vol = volatility.get("impliedVol")
-    volatility_premium = _format_volatility_premium(
-        implied_vol,
-        realized_vol,
-        volatility.get("volPremium"),
-    )
-
-    hedging_flow = risk.get("deltaHedging")
-    if hedging_flow in (None, ""):
-        call_flow = _display_text(flow.get("callFlow"))
-        put_flow = _display_text(flow.get("putFlow"))
-        if call_flow == "N/A" and put_flow == "N/A":
-            hedging_flow = "N/A"
-        else:
-            hedging_flow = f"Calls: {call_flow} / Puts: {put_flow}"
-
-    data_timestamp = _format_data_timestamp(data)
-
-    return (
-        f"{asset} OPTIONS GAMMA EXPOSURE (GEX)\n"
-        f"Price: {_format_price(current_price)}  |  Regime: {regime}\n\n"
-        f"GAMMA PROFILE\n"
-        f"• Net GEX: {_format_signed_currency(net_gamma)}  "
-        f"(Calls: {_format_signed_currency(metrics.get('callGamma'))} / "
-        f"Puts: {_format_signed_currency(metrics.get('putGamma'))})\n"
-        f"• Put/Call Ratio: {_format_ratio(metrics.get('putCallRatio'))}\n\n"
-        f"KEY STRIKE LEVELS\n"
-        f"• Breakout: {_format_price(squeeze.get('breakout'))}\n"
-        f"• Resistance: {_format_price(squeeze.get('resistance'))}\n"
-        f"• Support: {_format_price(squeeze.get('support'))}\n\n"
-        f"VOLATILITY & DEALER RISK\n"
-        f"• IV vs RV: {_format_volatility(implied_vol)} vs "
-        f"{_format_volatility(realized_vol)} ({volatility_premium})\n"
-        f"• Hedging Flow: {_display_text(hedging_flow)}\n"
-        f"• Squeeze Risk: {_display_text(risk.get('squeezeRisk'))}  |  "
-        f"Pin Risk: {_display_text(risk.get('pinRisk'))}\n\n"
-        f"{data_timestamp} • {data.get('source', 'CryptoGamma')}\n"
-        + ("Estimasi GEX/OI per 1% pergerakan harga; call positif, put negatif. Posisi dealer aktual tidak diketahui.\n" if data.get("estimated") else f"https://cryptogamma.io/dashboard/?asset={asset}")
-    )
+    iv, rv = volatility.get('impliedVol'), volatility.get('realizedVol')
+    lines.extend(['', 'VOLATILITAS (annualized)' if is_estimate else 'VOLATILITAS (sumber)'])
+    if is_estimate:
+        iv_detail = (f"IV ATM terdekat ({volatility.get('ivExpiry')}, strike {_format_price(volatility.get('ivStrike'))}): {_format_volatility(iv)}"
+                     if iv is not None else 'IV ATM: tidak tersedia')
+        rv_detail = f"RV 7 hari (indeks Deribit): {_format_volatility(rv)}" if rv is not None else 'RV 7 hari: tidak tersedia'
+        lines.append(f"• {iv_detail} | {rv_detail}")
+        if iv is not None and rv is not None:
+            difference = _volatility_as_percent(iv) - _volatility_as_percent(rv)
+            lines.append(f"• IV − RV: {difference:+.1f} poin persentase; expiry IV dan periode RV dapat berbeda.")
+        lines.append('• Flow hedging, squeeze & pin: tidak tersedia dari OI publik; tidak ditebak.')
+    else:
+        lines.append(f"• IV vs RV (sumber): {_format_volatility(iv)} vs {_format_volatility(rv)} ({_format_volatility_premium(iv, rv, volatility.get('volPremium'))})")
+        lines.append(f"• Risiko sumber — Hedging: {_display_text(risk.get('deltaHedging'))} | Squeeze: {_display_text(risk.get('squeezeRisk'))} | Pin: {_display_text(risk.get('pinRisk'))}")
+    lines.extend(['', f"{_format_data_timestamp(data)} • {data.get('source', 'CryptoGamma')}",
+                  'Estimasi GEX/OI per 1%: call + / put −. Posisi dealer aktual tidak diketahui.' if is_estimate
+                  else f"https://cryptogamma.io/dashboard/?asset={asset}"])
+    return '\n'.join(lines)
 
 def load_old_messages():
     try:
