@@ -33,10 +33,11 @@ class SourcesTests(unittest.TestCase):
         with patch.object(bot, 'API_TOKEN', 'token'), patch.object(bot.sources, 'deribit', return_value=fallback):
             self.assertEqual(bot.get_gamma_data('BTC')['source'], 'Deribit')
 
+    @patch('bot.sources.reference_index_price', return_value=100)
     @patch('bot.requests.get')
-    def test_cryptogamma_valid_zero_net_and_staleness(self, get):
+    def test_cryptogamma_valid_zero_net_and_staleness(self, get, index):
         snapshot = {'metrics': {'netGamma': 0, 'callGamma': 100, 'putGamma': -100},
-                    'squeezeLevels': {'currentPrice': 100}}
+                    'squeezeLevels': {'currentPrice': 100}, 'generatedAt': datetime.now(timezone.utc).isoformat()}
         get.return_value.json.return_value = snapshot
         self.assertEqual(bot.get_cryptogamma('BTC')['source'], 'CryptoGamma')
         snapshot['generatedAt'] = '2020-01-01T00:00:00Z'
@@ -45,6 +46,37 @@ class SourcesTests(unittest.TestCase):
         snapshot['generatedAt'] = 'invalid'
         with self.assertRaises(ValueError):
             bot.get_cryptogamma('BTC')
+
+    @patch('bot.sources.reference_index_price', return_value=100)
+    @patch('bot.requests.get')
+    def test_reject_wrong_price_even_with_fresh_timestamp(self, get, reference):
+        get.return_value.json.return_value = {'metrics': {'netGamma': 2}, 'squeezeLevels': {'currentPrice': 46},
+                                               'generatedAt': datetime.now(timezone.utc).isoformat()}
+        with self.assertRaisesRegex(ValueError, 'differs'):
+            bot.get_cryptogamma('BTC')
+        get.return_value.json.return_value['squeezeLevels']['currentPrice'] = 101
+        reference.side_effect = requests.Timeout()
+        with self.assertRaises(requests.Timeout):
+            bot.get_cryptogamma('BTC')
+
+    @patch('bot.time.sleep')
+    @patch('bot.requests.delete')
+    @patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook?thread_id=123')
+    def test_delete_retry_and_404_codes(self, delete, sleep):
+        rate = Mock(status_code=429)
+        rate.json.return_value = {'retry_after': 0.1}
+        ok = Mock(status_code=204)
+        delete.side_effect = [rate, ok]
+        self.assertTrue(bot.delete_message('123'))
+        self.assertIn('thread_id=123', delete.call_args.args[0])
+        sleep.assert_called_once_with(.1)
+        response = Mock(status_code=404)
+        delete.side_effect = None
+        delete.return_value = response
+        response.json.return_value = {'code': 10015}
+        self.assertFalse(bot.delete_message('123'))
+        response.json.return_value = {'code': 10008}
+        self.assertTrue(bot.delete_message('123'))
 
     def test_empty_fallback_gamma_rejected(self):
         with self.assertRaises(ValueError):

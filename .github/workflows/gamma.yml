@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   run-bot:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     outputs:
@@ -35,7 +36,7 @@ jobs:
           CRYPTOGAMMA_API_TOKEN: ${{ secrets.CRYPTOGAMMA_API_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
           PAGES_OUTPUT_DIR: pages-output
-          PAGES_BASE_URL: ${{ github.ref == 'refs/heads/main' && format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) || '' }}
+          PAGES_BASE_URL: ${{ vars.PAGES_ENABLED == 'true' && format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) || '' }}
         run: python bot.py
       - name: Save message IDs
         if: always()
@@ -51,7 +52,7 @@ jobs:
           fi
       - name: Check complete Pages data
         id: check_pages
-        if: always() && github.ref == 'refs/heads/main'
+        if: always() && github.ref == 'refs/heads/main' && vars.PAGES_ENABLED == 'true'
         run: |
           if test -s pages-output/index.html && test -s pages-output/btc.html && test -s pages-output/eth.html; then
             echo "ready=true" >> "$GITHUB_OUTPUT"

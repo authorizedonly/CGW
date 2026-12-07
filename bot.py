@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import plotly.graph_objects as go
 import numpy as np
 import shutil
+import time
 import sources
 
 API_TOKEN = os.getenv("CRYPTOGAMMA_API_TOKEN", "")
@@ -69,6 +70,8 @@ def get_cryptogamma(asset):
     if net == 0 and not any(value is not None and value != 0 for value in sides):
         raise ValueError("CryptoGamma snapshot has no nonzero gamma data")
     timestamp = data.get("generatedAt")
+    if not timestamp:
+        raise ValueError("CryptoGamma snapshot timestamp missing")
     if timestamp:
         try:
             generated = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
@@ -79,7 +82,13 @@ def get_cryptogamma(asset):
             raise ValueError("CryptoGamma snapshot has invalid timestamp") from exc
         if age > timedelta(hours=24) or age < -timedelta(minutes=5):
             raise ValueError("CryptoGamma snapshot timestamp is stale or in the future")
-    data['source'] = 'CryptoGamma'
+    # A recent generatedAt alone does not prove that the underlying prices are
+    # fresh. Fail closed if the independent reference is unavailable.
+    reference = sources.reference_index_price(asset)
+    deviation = abs(price / reference - 1)
+    if deviation > 0.05:
+        raise ValueError(f"CryptoGamma price differs from Deribit index by {deviation:.1%}")
+    data['source'] = 'CryptoGamma' 
     return data
 
 
@@ -469,13 +478,40 @@ def save_message_ids(message_ids):
 def delete_message(message_id):
     parts = urlsplit(DISCORD_WEBHOOK_URL)
     url = urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip('/') + '/messages/' + str(message_id), parts.query, ''))
-    try:
-        response = requests.delete(url, timeout=30)
-        if response.status_code in (200, 204, 404):
-            return True
-        print(f"Failed to delete old message: HTTP {response.status_code}")
-    except requests.RequestException as exc:
-        print(f"Failed to delete old message: {type(exc).__name__}")
+    for attempt in range(3):
+        try:
+            response = requests.delete(url, timeout=30)
+            if response.status_code in (200, 204):
+                print(f"Deleted old message {message_id}")
+                return True
+            if response.status_code == 404:
+                try:
+                    code = response.json().get('code')
+                except (ValueError, AttributeError):
+                    code = None
+                # Unknown webhook, channel, or thread is not proof that the
+                # message was deleted. Only Discord's Unknown Message is safe.
+                if code == 10008:
+                    print(f"Old message {message_id} already absent")
+                    return True
+                print(f"Cannot confirm deletion of {message_id}: HTTP 404 (Discord code {code})")
+                return False
+            if response.status_code == 429 and attempt < 2:
+                try:
+                    delay = float(response.json().get('retry_after', 1))
+                except (ValueError, TypeError, AttributeError):
+                    delay = 1
+                time.sleep(max(0, min(delay, 10)))
+                continue
+            if response.status_code >= 500 and attempt < 2:
+                time.sleep(attempt + 1)
+                continue
+            print(f"Failed to delete old message {message_id}: HTTP {response.status_code}")
+            return False
+        except requests.RequestException as exc:
+            print(f"Failed to delete old message {message_id}: {type(exc).__name__}")
+            if attempt < 2:
+                time.sleep(attempt + 1)
     return False
 
 
@@ -572,6 +608,9 @@ def main():
         index = """<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CGW Gamma Surface</title><style>body{font:18px system-ui;background:#101827;color:#e7edf5;max-width:720px;margin:10vh auto;padding:24px}a{color:#54deb4;display:inline-block;margin:12px 24px 12px 0}small{color:#bbc9da}</style><h1>CGW • Gamma Surface</h1><p>Model 3D interaktif BTC dan ETH dari snapshot workflow terakhir.</p><p><a href="btc.html">Buka BTC →</a><a href="eth.html">Buka ETH →</a></p><p><small>Estimasi OI, bukan posisi dealer aktual atau prediksi. Periksa waktu pada masing-masing grafik; halaman tidak real-time.</small></p></html>"""
         with open(os.path.join(pages_dir, 'index.html'), 'w', encoding='utf-8') as file:
             file.write(index)
+    if state.get('pending'):
+        print(f"WARNING: {len(state['pending'])} old message(s) still pending deletion; will retry next run. Check webhook, thread and permissions.")
+        failed = True
     if failed:
         raise SystemExit(1)
 
