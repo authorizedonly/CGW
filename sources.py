@@ -147,3 +147,14 @@ def realized_volatility_7d(asset, now=None):
             raise ValueError('Deribit index history is not hourly')
         returns.append(math.log(p2 / p1))
     return statistics.stdev(returns) * math.sqrt(365 * 24) * 100
+
+
+def reference_index_price(asset):
+    """Fetch an independent spot index to sanity-check CryptoGamma snapshots."""
+    data = get_json('https://www.deribit.com/api/v2/public/get_index_price',
+                    {'index_name': f'{asset.lower()}_usd'})
+    result = data.get('result') if isinstance(data, dict) else None
+    price = number(result.get('index_price')) if isinstance(result, dict) else None
+    if price is None or price <= 0:
+        raise ValueError('Deribit index price unavailable')
+    return price
