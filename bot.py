@@ -27,14 +27,14 @@ MESSAGE_FILE = "last_messages.json"
 
 def get_gamma_data(asset):
     failures = []
-    providers = []
-    if API_TOKEN:
-        providers.append(("CryptoGamma", lambda: get_cryptogamma(asset)))
-    providers.extend((("Deribit", lambda: sources.deribit(asset)),
-                      ("Bybit", lambda: sources.bybit(asset))))
+    # CryptoGamma's snapshot is aggregate-only, so it cannot produce a
+    # strike chart. Use a complete, internally consistent exchange chain.
+    providers = (("Deribit", lambda: sources.deribit(asset)),
+                 ("Bybit", lambda: sources.bybit(asset)))
     for name, fetch in providers:
         try:
             data = fetch()
+            validate_strike_profile(data)
             if data.get('estimated'):
                 try:
                     rv = sources.realized_volatility_7d(asset)
@@ -49,6 +49,22 @@ def get_gamma_data(asset):
             print(f"{asset}: {failures[-1]}")
     raise RuntimeError(f"{asset}: all sources failed: " + "; ".join(failures))
 
+
+
+def validate_strike_profile(data):
+    if not isinstance(data, dict) or not isinstance(data.get('profile'), list) or not data['profile']:
+        raise ValueError('option chain has no strike profile')
+    price = _to_float((data.get('squeezeLevels') or {}).get('currentPrice'))
+    if price is None or price <= 0:
+        raise ValueError('option chain has no valid price')
+    for row in data['profile']:
+        if not isinstance(row, dict):
+            raise ValueError('invalid strike profile row')
+        strike, call, put = (_to_float(row.get(k)) for k in ('strike', 'call', 'put'))
+        if strike is None or strike <= 0 or call is None or put is None:
+            raise ValueError('invalid strike profile values')
+    if not any(_to_float(r['call']) or _to_float(r['put']) for r in data['profile']):
+        raise ValueError('option chain has zero gamma across all strikes')
 
 def get_cryptogamma(asset):
     response = requests.get(API_URL, headers={"Authorization": f"Bearer {API_TOKEN}",
@@ -92,8 +108,20 @@ def get_cryptogamma(asset):
     return data
 
 
+def select_chart_strikes(data, limit=12):
+    """Include both displayed watch levels, then rank remaining by gross GEX."""
+    profile = data['profile']
+    lower, upper = gamma_concentrations(data)
+    selected = [row for row in profile if row['strike'] in (lower, upper)]
+    chosen = {row['strike'] for row in selected}
+    ranked = sorted(profile, key=lambda row: (-(abs(row['call']) + abs(row['put'])), row['strike']))
+    selected.extend(row for row in ranked if row['strike'] not in chosen)
+    return sorted(selected[:limit], key=lambda row: row['strike'])
+
+
 def create_chart(asset, data, filename):
     """Readable overview for Discord; never infer levels not in the data."""
+    validate_strike_profile(data)
     metrics = data.get('metrics', {}) or {}
     price = (data.get('squeezeLevels', {}) or {}).get('currentPrice')
     net = _to_float(metrics.get('netGamma'))
@@ -103,7 +131,7 @@ def create_chart(asset, data, filename):
     fig.patch.set_facecolor('#101827')
     ax.set_facecolor('#182337')
     fig.subplots_adjust(left=.20, right=.94, top=.70, bottom=.23)
-    fig.text(.07, .94, f'{asset}  |  RINGKASAN GAMMA', color='white', fontsize=21, weight='bold')
+    fig.text(.07, .94, f'{asset}  |  GEX PER STRIKE', color='white', fontsize=21, weight='bold')
     fig.text(.07, .885, f'Sumber: {source}  •  {_format_data_timestamp(data)}', color='#b7c7d9', fontsize=10)
     fig.text(.07, .82, f"Harga: {_format_price(price)}     Net GEX: {_format_signed_currency(net)}",
              color='white', fontsize=16, weight='bold', parse_math=False)
@@ -112,21 +140,12 @@ def create_chart(asset, data, filename):
     profile = data.get('profile') or []
     if profile:
         # Select by gross call+put exposure; show signed net, not support/resistance.
-        top = sorted(profile, key=lambda x: abs(x['call']) + abs(x['put']), reverse=True)[:12]
-        top.sort(key=lambda x: x['strike'])
+        top = select_chart_strikes(data)
         values = [(r['call'] + r['put']) / 1e6 for r in top]
         ax.barh(range(len(top)), values, color=['#30ce9a' if v >= 0 else '#ff7781' for v in values])
         ax.set_yticks(range(len(top)), [f"${r['strike']:,.0f}" for r in top])
         ax.set_ylabel('Strike (USD)', color='#d6e2ee')
-        ax.set_title('Net GEX per strike  •  12 strike dengan gross GEX terbesar', color='white', loc='left', fontsize=11, pad=12)
-    else:
-        items = [(label, _to_float(metrics.get(key))) for label, key in
-                 [('Call', 'callGamma'), ('Put', 'putGamma'), ('Net', 'netGamma')]]
-        items = [(label, value) for label, value in items if value is not None]
-        values = [value / 1e6 for _, value in items]
-        ax.barh(range(len(items)), values, color=['#30ce9a' if value >= 0 else '#ff7781' for value in values])
-        ax.set_yticks(range(len(items)), [label for label, _ in items])
-        ax.set_title('GEX agregat dari CryptoGamma', color='white', loc='left', fontsize=11, pad=12)
+        ax.set_title('Net GEX per strike  •  strike pantauan + konsentrasi terbesar', color='white', loc='left', fontsize=11, pad=12)
     ax.axvline(0, color='#e0e6ee', linewidth=.8)
     ax.set_xlabel('Net GEX (juta USD' + (' per 1% pergerakan harga)' if estimated else ')'), color='#d6e2ee')
     ax.tick_params(colors='#d6e2ee', labelsize=9)
@@ -240,16 +259,9 @@ def create_interactive_3d(asset, data, filename):
     return filename
 
 def get_3d_data(asset, data):
-    if data.get('expiry_profile'):
-        return data
-    for fetch in (sources.deribit, sources.bybit):
-        try:
-            candidate = fetch(asset)
-            if candidate.get('expiry_profile'):
-                return candidate
-        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-            print(f'{asset}: 3D source unavailable: {type(exc).__name__}')
-    return None
+    # Never silently combine a different venue's 3D data with the 2D report.
+    return data if data.get('expiry_profile') else None
+
 
 def _to_float(value):
     """Convert numeric API values, including K/M/B suffixes, to float."""
@@ -420,6 +432,7 @@ def build_message(asset, data):
 
     lines = [f"{asset} OPTIONS GAMMA EXPOSURE (GEX)",
              f"Harga: {_format_price(price)} | Net GEX: {_format_signed_currency(net)} ({regime})",
+             'GEX: estimasi per 1% gerak harga; strike dijumlahkan lintas expiry pada satu bursa.',
              f"Call: {_format_signed_currency(metrics.get('callGamma'))} | Put: {_format_signed_currency(metrics.get('putGamma'))} | {'Put/Call OI' if is_estimate else 'Put/Call (sumber)'}: {_format_ratio(metrics.get('putCallRatio'))}", '',
              'KESIMPULAN', insight]
     if is_estimate:

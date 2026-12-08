@@ -4,15 +4,16 @@ Bot mengirim laporan BTC dan ETH beserta **gambar PNG** ke Discord. Gambar dibua
 
 ## Sumber data dan keterbatasan
 
-Untuk setiap aset bot mencoba sumber secara berurutan:
+Untuk grafik per strike, bot mencoba dua option chain publik gratis secara berurutan:
 
-1. [CryptoGamma](https://cryptogamma.io/api-docs/) (hanya bila token dikonfigurasi).
-2. [Deribit](https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency): options inverse BTC/ETH, OI dan mark IV; gamma dihitung dengan Black–Scholes, suku bunga nol, dan waktu expiry 08:00 UTC.
-3. [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers): gamma dan OI options publik.
+1. [Deribit](https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency): options inverse BTC/ETH, OI dan mark IV; gamma dihitung dengan Black–Scholes, suku bunga nol, dan waktu expiry 08:00 UTC.
+2. [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers): gamma dan OI options publik.
 
-Fallback menggunakan estimasi **gamma × OI × harga² × 1%** dalam USD per pergerakan 1%, dengan asumsi call positif dan put negatif. OI tidak menunjukkan arah posisi dealer: ini bukan posisi dealer aktual atau pengganti identik untuk metodologi CryptoGamma. Hanya mencakup bursa yang dipakai, bukan seluruh pasar; data dan hasil antar sumber tidak harus sama. Nilai yang tidak tersedia ditampilkan sebagai N/A, bukan ditebak. Gambar 2D fallback menampilkan 12 strike terbesar berdasarkan gross GEX; angka total mencakup seluruh kontrak yang valid. Grafik CryptoGamma menampilkan metrik API, bukan screenshot situs.
+[CryptoGamma](https://cryptogamma.io/api-docs/) tidak lagi dipakai sebagai sumber laporan utama: endpoint snapshot hanya memberi nilai agregat, bukan profil GEX per strike. Token CryptoGamma tidak diperlukan. Jika kedua sumber gagal atau tidak memberi profil valid, bot tidak mengirim grafik agregat pengganti dan tidak menghapus pesan lama; periksa log Actions. Ketersediaan API bergantung pada wilayah dan kebijakan bursa.
 
-Untuk 3D, bot menggunakan option chain Deribit atau Bybit karena snapshot CryptoGamma hanya menyediakan metrik agregat; sumber grafik 3D disebutkan terpisah. Surface menunjukkan estimasi saat ini, bukan prediksi masa depan: strike disampling maksimal 120 titik, data diinterpolasi dalam rentang strike masing-masing expiry dan permukaan menghubungkan expiry yang berdekatan. Tidak ada ekstrapolasi di luar rentang strike expiry; sel kosong tetap kosong. Nilai di antara titik adalah visualisasi, bukan pengamatan. Sumbu expiry berjarak sama menurut urutan tanggal, bukan menurut selang waktu. Jika data terlalu jarang untuk surface, titik ditampilkan sebagai gantinya. Jika data 3D tidak tersedia, grafik 2D tetap dikirim dengan keterangan. Tidak ada saran investasi.
+Estimasi **gamma × OI × harga² × 1%** menggunakan asumsi call positif dan put negatif, dalam USD per 1% pergerakan. OI tidak menunjukkan arah posisi dealer: ini bukan posisi dealer aktual atau pengganti identik untuk metodologi CryptoGamma. Hanya mencakup bursa yang dipakai, bukan seluruh pasar; hasil antar sumber tidak harus sama. Nilai yang tidak tersedia tidak ditebak. Grafik 2D menampilkan hingga 12 strike: strike pantauan put dan call disertakan, sisanya dipilih berdasarkan gross GEX terbesar; angka total mencakup seluruh kontrak yang valid. Grafik, pesan, serta 3D memakai profil dari bursa yang sama; RV bila tersedia berasal dari indeks Deribit secara terpisah.
+
+Surface 3D menunjukkan estimasi saat ini, bukan prediksi masa depan: strike disampling maksimal 120 titik, data diinterpolasi dalam rentang strike masing-masing expiry dan permukaan menghubungkan expiry yang berdekatan. Tidak ada ekstrapolasi di luar rentang strike expiry; sel kosong tetap kosong. Nilai di antara titik adalah visualisasi, bukan pengamatan. Sumbu expiry berjarak sama menurut urutan tanggal, bukan menurut selang waktu. Jika data terlalu jarang untuk surface, titik ditampilkan sebagai gantinya. Jika data 3D tidak tersedia, grafik 2D tetap dikirim dengan keterangan. Tidak ada saran investasi.
 
 ### Cara membaca laporan fallback
 
@@ -35,7 +36,7 @@ Setelah Pages aktif, buat repository variable `PAGES_ENABLED` bernilai `true` di
 Python 3.12 direkomendasikan. Atur GitHub Actions Secrets:
 
 - `DISCORD_WEBHOOK_URL` (wajib; webhook harus memiliki izin mengirim dan menghapus pesannya).
-- `CRYPTOGAMMA_API_TOKEN` (opsional; token gratis diperoleh melalui CryptoGamma). Jika token kedaluwarsa atau API gagal, fallback otomatis dicoba.
+- `CRYPTOGAMMA_API_TOKEN` tidak diperlukan untuk laporan per strike.
 
 Jangan commit token atau URL webhook. Jalankan lokal:
 

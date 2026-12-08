@@ -162,8 +162,65 @@ class SourcesTests(unittest.TestCase):
     def test_fallback(self, cg, deribit, bybit):
         cg.side_effect = requests.HTTPError('401')
         deribit.side_effect = ValueError('no data')
-        bybit.return_value = {'source': 'Bybit'}
-        self.assertEqual(bot.get_gamma_data('BTC')['source'], 'Bybit')
+        bybit.return_value = sources.estimate('BTC', 'Bybit', [(100., 'C', 2., .01, 100.)])
+        with patch.object(bot.sources, 'realized_volatility_7d', return_value=50):
+            self.assertEqual(bot.get_gamma_data('BTC')['source'], 'Bybit')
+        cg.assert_not_called()
+
+    @patch('bot.sources.realized_volatility_7d', return_value=50)
+    @patch('bot.sources.bybit')
+    @patch('bot.sources.deribit')
+    @patch('bot.get_cryptogamma')
+    @patch('bot.API_TOKEN', 'token')
+    def test_primary_strike_source_and_consistent_data(self, cg, deribit, bybit, rv):
+        data = sources.estimate('BTC', 'Deribit', [(90., 'P', 1., .01, 100., '2030-12-30'),
+                                                     (110., 'C', 2., .01, 100., '2030-12-30')])
+        deribit.return_value = data
+        result = bot.get_gamma_data('BTC')
+        self.assertIs(result, data)
+        self.assertIs(bot.get_3d_data('BTC', data), data)
+        self.assertIn('Deribit', bot.build_message('BTC', data))
+        self.assertIn('$90', bot.build_message('BTC', data))
+        cg.assert_not_called()
+        bybit.assert_not_called()
+
+    @patch('bot.sources.bybit')
+    @patch('bot.sources.deribit')
+    def test_unusable_chain_does_not_fall_back_to_aggregate(self, deribit, bybit):
+        deribit.return_value = {'source': 'Deribit', 'profile': []}
+        bybit.side_effect = requests.Timeout()
+        with self.assertRaises(RuntimeError):
+            bot.get_gamma_data('BTC')
+        with self.assertRaises(ValueError):
+            bot.create_chart('BTC', {'metrics': {'netGamma': 1}}, 'unused.png')
+
+    def test_chart_includes_watch_levels_when_net_concentration_is_small(self):
+        rows = [(strike, 'C', 100., .01, 100.) for strike in range(101, 116)]
+        rows.append((90., 'P', 1., .01, 100.))
+        data = sources.estimate('BTC', 'Test', rows)
+        selected = bot.select_chart_strikes(data)
+        self.assertEqual(len(selected), 12)
+        self.assertIn(90, [row['strike'] for row in selected])
+        self.assertIn(101, [row['strike'] for row in selected])
+
+    def test_no_cross_venue_3d(self):
+        with patch.object(bot.sources, 'bybit') as bybit, patch.object(bot.sources, 'deribit') as deribit:
+            self.assertIsNone(bot.get_3d_data('BTC', {'profile': [1]}))
+            bybit.assert_not_called()
+            deribit.assert_not_called()
+
+    def test_main_keeps_old_messages_when_all_chains_fail(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(bot, 'MESSAGE_FILE', os.path.join(d, 'ids.json')), \
+             patch.object(bot, 'ASSETS', ['BTC']), \
+             patch.object(bot, 'DISCORD_WEBHOOK_URL', 'https://example.com/webhook'), \
+             patch.object(bot, 'get_gamma_data', side_effect=RuntimeError('unavailable')), \
+             patch.object(bot, 'send_discord') as send, patch.object(bot, 'delete_message') as delete:
+            bot.save_message_ids({'BTC': 'old'})
+            with self.assertRaises(SystemExit):
+                bot.main()
+            self.assertEqual(bot.load_old_messages()['BTC'], 'old')
+            send.assert_not_called()
+            delete.assert_not_called()
 
     def test_chart_and_message(self):
         data = sources.estimate('BTC', 'Bybit', [(100., 'C', 2., .01, 100.)])
