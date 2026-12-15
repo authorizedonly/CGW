@@ -7,9 +7,9 @@ Bot mengirim laporan BTC dan ETH beserta **gambar PNG** ke Discord. Gambar dibua
 Untuk grafik per strike, bot mencoba dua option chain publik gratis secara berurutan:
 
 1. [Deribit](https://docs.deribit.com/api-reference/market-data/public-get_book_summary_by_currency): options inverse BTC/ETH, OI dan mark IV; gamma dihitung dengan Black–Scholes, suku bunga nol, dan waktu expiry 08:00 UTC.
-2. [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers): gamma dan OI options publik.
+2. [Bybit](https://bybit-exchange.github.io/docs/v5/market/tickers): eksperimental, **nonaktif secara default** karena satuan dan keterlambatan belum diverifikasi. Opt-in lokal `ALLOW_UNVERIFIED_BYBIT=1` hanya untuk eksperimen, bukan trading.
 
-[CryptoGamma](https://cryptogamma.io/api-docs/) tidak lagi dipakai sebagai sumber laporan utama: endpoint snapshot hanya memberi nilai agregat, bukan profil GEX per strike. Token CryptoGamma tidak diperlukan. Jika kedua sumber gagal atau tidak memberi profil valid, bot tidak mengirim grafik agregat pengganti dan tidak menghapus pesan lama; periksa log Actions. Ketersediaan API bergantung pada wilayah dan kebijakan bursa.
+[CryptoGamma](https://cryptogamma.io/api-docs/) tidak lagi dipakai sebagai sumber laporan utama: endpoint snapshot hanya memberi nilai agregat, bukan profil GEX per strike. Token CryptoGamma tidak diperlukan. Jika sumber yang diaktifkan gagal atau tidak memberi profil valid, bot tidak mengirim grafik agregat pengganti dan tidak menghapus pesan lama; periksa log Actions. Ketersediaan API bergantung pada wilayah dan kebijakan bursa.
 
 Estimasi **gamma × OI × harga² × 1%** menggunakan asumsi call positif dan put negatif, dalam USD per 1% pergerakan. OI tidak menunjukkan arah posisi dealer: ini bukan posisi dealer aktual atau pengganti identik untuk metodologi CryptoGamma. Hanya mencakup bursa yang dipakai, bukan seluruh pasar; hasil antar sumber tidak harus sama. Nilai yang tidak tersedia tidak ditebak. Grafik 2D menampilkan hingga 12 strike: strike pantauan put dan call disertakan, sisanya dipilih berdasarkan gross GEX terbesar; angka total mencakup seluruh kontrak yang valid. Grafik, pesan, serta 3D memakai profil dari bursa yang sama; RV bila tersedia berasal dari indeks Deribit secara terpisah.
 
@@ -19,7 +19,7 @@ Surface 3D menunjukkan estimasi saat ini, bukan prediksi masa depan: strike disa
 
 - **Kesimpulan** adalah skenario berdasarkan tanda estimasi net GEX, bukan prediksi harga naik/turun. Skenario peredaman atau penguatan gerak hanya berlaku jika asumsi arah posisi dealer benar; OI publik tidak mengungkapnya.
 - **Strike pantauan**: put gamma terbesar di bawah harga dan call gamma terbesar di atas harga, dijumlahkan lintas expiry pada bursa yang dipakai. Ini konsentrasi, bukan support/resistance atau breakout pasti. Jika tidak ada data di suatu sisi, sisi tersebut ditandai tidak tersedia.
-- **IV ATM terdekat** memakai mark IV dari opsi pada expiry terdekat dan strike paling dekat harga; bila call dan put tersedia pada strike tersebut nilainya dirata-ratakan berbobot OI. Deribit mengirim IV dalam persen; Bybit dalam desimal.
+- **IV ATM terdekat** memakai mark IV dari opsi pada expiry terdekat dan strike paling dekat harga; bila call dan put tersedia pada strike tersebut nilainya dirata-ratakan berbobot OI. Deribit mengirim IV dalam persen; Bybit dalam desimal. ATM dipilih di antara kontrak dengan OI positif dan IV valid, tidak mencakup opsi OI nol.
 - **RV 7 hari** dihitung dari standar deviasi sampel log-return per jam indeks Deribit, dianualisasi dengan √(365 × 24). Riwayat yang tidak lengkap, tidak per jam, atau kedaluwarsa ditolak. Sumber RV adalah Deribit walaupun opsi berasal dari Bybit. Selisih IV − RV dinyatakan dalam poin persentase; tenor IV bisa berbeda dari jendela RV dan tidak otomatis menunjukkan sinyal arah.
 - OI tidak mengungkap **hedging flow aktual, squeeze risk, pin risk, atau breakout**. Bot menandainya tidak tersedia, bukan membuat angka atau label palsu. Sumber yang gagal dapat menyebabkan IV/RV tidak tersedia juga.
 
@@ -52,13 +52,23 @@ python -m unittest discover -s tests
 
 Workflow berjalan pukul 08:17 dan 20:17 WIB dan bisa dijalankan manual. Jadwal GitHub Actions dapat terlambat. Pesan lama hanya dihapus setelah penggantinya terkirim; kegagalan satu aset tidak menghalangi aset lain. ID yang gagal dihapus disimpan untuk dicoba lagi, dan workflow menyimpan perubahan ID bahkan jika salah satu aset gagal. Pengiriman dan penyimpanan ID tidak dapat dijamin atomik jika proses terputus tepat setelah Discord menerima pesan.
 
-CryptoGamma yang mengembalikan harga nol/tidak ada, gamma kosong, atau timestamp lebih dari 24 jam dianggap tidak valid dan bot mencoba sumber berikutnya. Net gamma nol tetap diterima jika call atau put gamma tidak nol. Fallback yang hanya berisi gamma nol juga ditolak agar grafik kosong tidak dikirim.
+Feed utama tidak menggunakan CryptoGamma. Deribit ditolak jika metadata aktif, ringkasan, atau harga indeks tidak tersedia atau tidak konsisten. Baris aktif dengan OI positif tetapi IV/forward hilang menyebabkan kegagalan, bukan kalkulasi parsial yang tampak lengkap.
 
 Jika semua sumber gagal, bot mempertahankan pesan lama dan workflow gagal. Periksa log Actions untuk status tiap sumber; pastikan API token valid dan akses ke bursa tidak diblokir secara geografis. Jika gambar gagal dibuat atau Discord menolak kiriman, pesan lama juga dipertahankan. Sandbox pengembangan mungkin tidak bisa mengakses endpoint eksternal; uji live melalui workflow di lingkungan yang memiliki akses.
 
 
 ### Validasi harga dan penghapusan pesan
 
-CryptoGamma wajib memiliki timestamp dan harga yang berbeda maksimal 5% dari harga indeks Deribit yang diambil terpisah. Jika validasi gagal atau indeks tidak dapat diakses, bot mencoba sumber berikutnya, bukan menerbitkan data CryptoGamma yang tidak terverifikasi. Ini pemeriksaan kewajaran, bukan jaminan seluruh data sumber benar. Timestamp `Updated` adalah waktu yang diklaim sumber, bukan bukti harga diambil pada saat itu.
+Data Deribit dikumpulkan berurutan: `get_instruments`, `get_index_price`, lalu `get_book_summary_by_currency`. Semua instrumen inverse aktif dengan state open harus ada dalam ringkasan; jika tidak, perhitungan dibatalkan. OI nol tidak berkontribusi tetapi dicatat. Metadata endpoint dapat di-cache oleh bursa; ini bukan bukti sempurna cakupan atau kesegaran. Pengambilan yang berlangsung lebih dari 90 detik ditolak. Timestamp setiap field tidak tersedia; 90 detik hanya batas pengumpulan, bukan jaminan kesegaran sumber.
+
+Rumus Deribit: gamma forward Black-76 dihitung menggunakan `underlying_price` dan mark IV kontrak, tingkat bunga 0; asumsi perubahan forward sebanding dengan indeks: `gamma_spot = gamma_forward × (forward/index)²`. GEX = `gamma_spot × OI_base_coin × index² × 0.01`, tanda call + / put −. `contract_size` dari metadata divalidasi dan disimpan, tetapi tidak dikalikan ulang karena OI sudah dalam coin dasar. Gross = call + |put|. Put/call OI memakai kontrak yang sama dengan perhitungan, bukan semua instrumen tercatat. Ini model sensitivitas lokal, bukan inventaris dealer aktual. Gamma flip tidak dihitung.
+
+Run sukses tanpa perubahan ekonomi pada snapshot mempertahankan pesan Discord; ini berbeda dari refresh gagal, yang menandai workflow gagal. Hash mencakup ledger instrumen, OI, gamma, IV, harga, agregat dan status, tetapi bukan waktu pengambilan; model gamma bisa berubah dengan berlalunya waktu meski OI tetap. Tidak ada edit-in-place atau WebSocket.
 
 Pesan lama dihapus hanya setelah pesan baru terkirim dan ID baru tersimpan. Gagal menghapus akan disimpan sebagai pending, workflow ditandai gagal, dan percobaan diulang pada run berikutnya. Discord 429 dan kesalahan server dicoba ulang; 404 hanya dianggap sukses jika kode Discord `10008` (Unknown Message), bukan webhook/thread tidak ditemukan. Workflow hanya berjalan pada `main` agar state tidak bercabang. Jika webhook diganti, pesan dari webhook sebelumnya mungkin tidak bisa dihapus webhook baru. Pesan yang tidak tercatat di `last_messages.json` tidak dapat ditemukan atau dihapus otomatis; perlu dihapus manual. Periksa log `Run Gamma Bot` dan `Save message IDs` untuk kesalahan dan izin.
+
+## Kualitas dan audit
+
+Lihat [audit forensik dan batasan](docs/FORENSIC_AUDIT.md). Laporan ditandai **DEGRADED**, bukan live/HEALTHY: OI Deribit dilaporkan tertunda 8 jam; waktu observasi aktual OI dan timestamp sumber harga/IV tidak tersedia di snapshot summary. Timestamp pada laporan adalah waktu pengumpulan API. Harga pada jalur Deribit adalah indeks, sedangkan perhitungan IV memakai forward tiap kontrak. Satuan Bybit belum diaudit dan jalur Bybit dinonaktifkan secara default. Jangan gunakan bot sebagai dasar trading.
+
+Workflow menyimpan respons pasar publik mentah ke artifact GitHub Actions selama 30 hari (`RAW_SNAPSHOT_DIR` untuk lokal). Tidak ada token atau webhook yang disimpan dalam arsip ini. Artifak bukan penyimpanan permanen, tidak dipulihkan otomatis ke run berikutnya dan tidak menjamin arsip jika job terputus. Hasil normalisasi termasuk ledger per instrumen disimpan bersama respons mentah. WebSocket, timestamp sumber per field, replay otomatis, dan registry persisten belum diimplementasikan.

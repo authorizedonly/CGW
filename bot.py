@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 import numpy as np
 import shutil
 import time
+import hashlib
 import sources
 
 API_TOKEN = os.getenv("CRYPTOGAMMA_API_TOKEN", "")
@@ -29,8 +30,9 @@ def get_gamma_data(asset):
     failures = []
     # CryptoGamma's snapshot is aggregate-only, so it cannot produce a
     # strike chart. Use a complete, internally consistent exchange chain.
-    providers = (("Deribit", lambda: sources.deribit(asset)),
-                 ("Bybit", lambda: sources.bybit(asset)))
+    providers = [("Deribit", lambda: sources.deribit(asset))]
+    if os.getenv('ALLOW_UNVERIFIED_BYBIT') == '1':
+        providers.append(("Bybit", lambda: sources.bybit(asset)))
     for name, fetch in providers:
         try:
             data = fetch()
@@ -104,7 +106,7 @@ def get_cryptogamma(asset):
     deviation = abs(price / reference - 1)
     if deviation > 0.05:
         raise ValueError(f"CryptoGamma price differs from Deribit index by {deviation:.1%}")
-    data['source'] = 'CryptoGamma' 
+    data['source'] = 'CryptoGamma'
     return data
 
 
@@ -133,7 +135,7 @@ def create_chart(asset, data, filename):
     fig.subplots_adjust(left=.20, right=.94, top=.70, bottom=.23)
     fig.text(.07, .94, f'{asset}  |  GEX PER STRIKE', color='white', fontsize=21, weight='bold')
     fig.text(.07, .885, f'Sumber: {source}  •  {_format_data_timestamp(data)}', color='#b7c7d9', fontsize=10)
-    fig.text(.07, .82, f"Harga: {_format_price(price)}     Net GEX: {_format_signed_currency(net)}",
+    fig.text(.07, .82, f"{data.get('price_type', 'Underlying median')}: {_format_price(price)}     Net GEX: {_format_signed_currency(net)}",
              color='white', fontsize=16, weight='bold', parse_math=False)
     unit = 'Estimasi USD per 1% perubahan harga' if estimated else 'Nilai agregat dilaporkan sumber (USD)'
     fig.text(.07, .77, unit, color='#b7c7d9', fontsize=10)
@@ -155,8 +157,8 @@ def create_chart(asset, data, filename):
     ax.set_axisbelow(True)
     fig.text(.07, .14, 'HIJAU = positif    •    MERAH = negatif    •    Semakin panjang, semakin besar nilainya',
              color='#edf4fa', fontsize=10, weight='bold')
-    footer = ('Estimasi OI: call positif, put negatif. Arah posisi dealer sebenarnya tidak diketahui.\n'
-              'Bukan prediksi harga, sinyal beli/jual, atau jaminan support/resistance.' if estimated else
+    footer = ('Estimasi OI: call positif, put negatif. Arah posisi dealer sebenarnya tidak diketahui.\n' +
+              ('OI Deribit tertunda 8 jam' if source == 'Deribit' else 'Keterlambatan OI belum diverifikasi') + '; waktu harga/IV dan cakupan belum diverifikasi.' if estimated else
               'Metrik agregat sesuai sumber; bukan prediksi harga atau sinyal beli/jual.')
     fig.text(.07, .07, footer, color='#bdcadd', fontsize=9, linespacing=1.5)
     try:
@@ -217,7 +219,7 @@ def create_3d_chart(asset, data, filename):
     for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
         axis.pane.set_facecolor((.05, .09, .15, 1))
     ax.view_init(elev=23, azim=-58)
-    fig.text(.03, .025, 'Estimasi OI saat ini, bukan posisi dealer atau prediksi. Surface diinterpolasi di antara strike dan expiry; tidak diekstrapolasi.\nExpiry berjarak sama berdasarkan urutan. Call positif, put negatif.', color='white', fontsize=9)
+    fig.text(.03, .025, 'Estimasi OI, bukan posisi dealer. ' + ('OI Deribit tertunda 8 jam' if data.get('source') == 'Deribit' else 'Keterlambatan OI belum diverifikasi') + '; waktu harga/IV dan cakupan tidak terverifikasi.\nSurface interpolasi antar strike dan expiry; expiry berjarak sama berdasarkan urutan.', color='white', fontsize=9)
     try:
         fig.savefig(filename, dpi=120, facecolor=fig.get_facecolor())
     finally:
@@ -252,7 +254,8 @@ def create_interactive_3d(asset, data, filename):
         template='plotly_dark', margin={'l': 0, 'r': 0, 't': 80, 'b': 90},
         scene={'xaxis_title': 'Strike (USD)', 'yaxis': {'title': 'Expiry (UTC, urutan)', 'tickmode': 'array',
                'tickvals': list(range(len(expiries))), 'ticktext': expiries}, 'zaxis_title': 'Net GEX / 1% (USD juta)'},
-        annotations=[{'text': 'Estimasi OI; call + / put −. Bukan posisi dealer aktual atau prediksi.<br>'
+        annotations=[{'text': 'Estimasi OI; call + / put −. Bukan posisi dealer aktual atau prediksi.<br>' +
+                              ('OI Deribit tertunda 8 jam' if data.get('source') == 'Deribit' else 'Keterlambatan OI belum diverifikasi') + '; waktu harga/IV dan cakupan belum terverifikasi.<br>' +
                               'Surface interpolasi antar strike dan expiry; tanpa ekstrapolasi. Expiry berjarak sama.',
                       'xref': 'paper', 'yref': 'paper', 'x': .5, 'y': -.13, 'showarrow': False, 'font': {'size': 11}}])
     fig.write_html(filename, include_plotlyjs=True, full_html=True, config={'responsive': True, 'displaylogo': False})
@@ -431,9 +434,9 @@ def build_message(asset, data):
         regime, insight = 'netral', 'Net GEX mendekati seimbang; arah harga tidak bisa disimpulkan.'
 
     lines = [f"{asset} OPTIONS GAMMA EXPOSURE (GEX)",
-             f"Harga: {_format_price(price)} | Net GEX: {_format_signed_currency(net)} ({regime})",
+             f"{data.get('price_type', 'Underlying median')}: {_format_price(price)} | Net GEX: {_format_signed_currency(net)} ({regime})",
              'GEX: estimasi per 1% gerak harga; strike dijumlahkan lintas expiry pada satu bursa.',
-             f"Call: {_format_signed_currency(metrics.get('callGamma'))} | Put: {_format_signed_currency(metrics.get('putGamma'))} | {'Put/Call OI' if is_estimate else 'Put/Call (sumber)'}: {_format_ratio(metrics.get('putCallRatio'))}", '',
+             f"Call: {_format_signed_currency(metrics.get('callGamma'))} | Put: {_format_signed_currency(metrics.get('putGamma'))}\nGross: {_format_signed_currency(metrics.get('grossGamma'))} | {'Put/Call OI' if is_estimate else 'Put/Call (sumber)'}: {_format_ratio(metrics.get('putCallRatio'))}", '',
              'KESIMPULAN', insight]
     if is_estimate:
         lower, upper = gamma_concentrations(data)
@@ -464,6 +467,14 @@ def build_message(asset, data):
     else:
         lines.append(f"• IV vs RV (sumber): {_format_volatility(iv)} vs {_format_volatility(rv)} ({_format_volatility_premium(iv, rv, volatility.get('volPremium'))})")
         lines.append(f"• Risiko sumber — Hedging: {_display_text(risk.get('deltaHedging'))} | Squeeze: {_display_text(risk.get('squeezeRisk'))} | Pin: {_display_text(risk.get('pinRisk'))}")
+    quality = data.get('quality') or {}
+    coverage = data.get('coverage') or {}
+    if is_estimate:
+        lines.extend(['', 'DATA QUALITY: DEGRADED',
+                      f"• {_format_data_timestamp(data)} • {data.get('source')} (waktu pengambilan, bukan waktu pasar).",
+                      f"• {quality.get('oi_notice', 'Waktu observasi OI tidak diketahui')}; waktu harga/IV tidak tersedia.",
+                      f"• {coverage.get('included_rows', '?')} instrumen dipakai; {coverage.get('active', '?')} aktif; {coverage.get('expiries', '?')} expiry.",
+                      f"• {quality.get('coverage', 'Cakupan aktif belum diverifikasi')}."])
     lines.extend(['', f"{_format_data_timestamp(data)} • {data.get('source', 'CryptoGamma')}",
                   'Estimasi GEX/OI per 1%: call + / put −. Posisi dealer aktual tidak diketahui.' if is_estimate
                   else f"https://cryptogamma.io/dashboard/?asset={asset}"])
@@ -546,6 +557,16 @@ def send_discord(asset, message, image_paths):
     return message_id
 
 
+def snapshot_fingerprint(data):
+    """Hash economic inputs/results, excluding retrieval-time-only metadata."""
+    stable = {key: data.get(key) for key in ('source', 'metrics', 'squeezeLevels', 'profile',
+                                              'expiry_profile', 'volatilityData', 'quality', 'instrument_ledger')}
+    if isinstance(stable.get('quality'), dict):
+        stable['quality'] = {k: v for k, v in stable['quality'].items()
+                             if k not in ('collection_started_at', 'collection_finished_at')}
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 def main():
     if not DISCORD_WEBHOOK_URL:
         raise RuntimeError('DISCORD_WEBHOOK_URL is required')
@@ -571,6 +592,21 @@ def main():
         for asset in ASSETS:
             try:
                 data = get_gamma_data(asset)
+                sources.archive_calculation(asset, data)
+                fingerprint = snapshot_fingerprint(data)
+                fingerprints = state.setdefault('fingerprints', {})
+                if not isinstance(fingerprints, dict):
+                    fingerprints = state['fingerprints'] = {}
+                if state.get(asset) and fingerprints.get(asset) == fingerprint:
+                    print(f"{asset}: verified refresh unchanged; retaining existing Discord report")
+                    if pages_dir and data.get('expiry_profile'):
+                        try:
+                            create_interactive_3d(asset, data, os.path.join(pages_dir, f'{asset.lower()}.html'))
+                            pages_ready.add(asset)
+                        except Exception as exc:
+                            print(f"{asset}: Pages chart unavailable: {type(exc).__name__}")
+                    succeeded.append(asset)
+                    continue
                 chart = create_chart(asset, data, os.path.join(directory, f'{asset.lower()}_gamma.png'))
                 charts = [chart]
                 message = build_message(asset, data)
@@ -598,6 +634,7 @@ def main():
                 message_id = send_discord(asset, message, charts)
                 old = state.get(asset)
                 state[asset] = message_id
+                fingerprints[asset] = fingerprint
                 if old:
                     state['pending'].append(old)
                 # Persist the new ID before attempting deletion.

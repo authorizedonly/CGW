@@ -1,6 +1,10 @@
 """Public exchange fallback estimates, not actual dealer positioning."""
 import math
 import statistics
+import json
+import os
+import hashlib
+import tempfile
 from collections import defaultdict
 from datetime import datetime, timezone
 
@@ -16,9 +20,21 @@ def number(value):
 
 
 def get_json(url, params):
+    """Collect and optionally archive successful public responses only."""
     response = requests.get(url, params=params, timeout=30)
     response.raise_for_status()
-    return response.json()
+    payload = response.json()
+    output_dir = os.getenv('RAW_SNAPSHOT_DIR')
+    if output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+        captured = datetime.now(timezone.utc)
+        # These are public market endpoints only. Never archive private headers or secrets.
+        record = {'url': url, 'params': params, 'retrieved_at': captured.isoformat(), 'response': payload}
+        encoded = json.dumps(record, sort_keys=True, allow_nan=False).encode('utf-8')
+        prefix = captured.strftime('%Y%m%dT%H%M%S%fZ') + '_' + hashlib.sha256(encoded).hexdigest()[:12] + '_'
+        with tempfile.NamedTemporaryFile(mode='wb', prefix=prefix, suffix='.json', dir=output_dir, delete=False) as file:
+            file.write(encoded)
+    return payload
 
 
 def estimate(asset, source, rows):
@@ -27,12 +43,14 @@ def estimate(asset, source, rows):
     call_oi = put_oi = 0.0
     prices = []
     iv_rows = []
+    included = 0
     for row in rows:
         strike, side, oi, gamma, price = row[:5]
         expiry = row[5] if len(row) > 5 else None
         if (side not in ('C', 'P') or any(v is None or not math.isfinite(v) for v in (strike, oi, gamma, price))
                 or strike <= 0 or oi <= 0 or gamma < 0 or price <= 0):
             continue
+        included += 1
         # OI is in base-coin units; gamma is delta change per $1.
         exposure = gamma * oi * price * price * .01
         signed = exposure if side == 'C' else -exposure
@@ -61,8 +79,14 @@ def estimate(asset, source, rows):
         'volatilityData': iv_info,
         'source': source, 'estimated': True,
         'observedAt': datetime.now(timezone.utc).isoformat(),
-        'metrics': {'netGamma': calls + puts, 'callGamma': calls, 'putGamma': puts,
+        'metrics': {'netGamma': calls + puts, 'callGamma': calls, 'putGamma': puts, 'grossGamma': calls - puts,
                     'putCallRatio': put_oi / call_oi if call_oi else None},
+        'coverage': {'included_rows': included, 'input_rows': len(rows),
+                     'excluded_rows': len(rows) - included,
+                     'expiries': len({key[0] for key in expiry_profile})},
+        'quality': {'status': 'DEGRADED', 'market_timestamp': None, 'oi_observation_timestamp': None,
+                    'oi_notice': 'Deribit OI dilaporkan tertunda 8 jam' if source == 'Deribit' else 'Keterlambatan OI Bybit tidak terverifikasi',
+                    'coverage': 'Cakupan instrumen aktif belum diverifikasi'},
         'squeezeLevels': {'currentPrice': sorted(prices)[len(prices)//2]},
         'profile': [{'strike': k, 'call': v[0], 'put': v[1]} for k, v in sorted(profile.items())],
         'expiry_profile': [{'expiry': expiry, 'strike': strike, 'call': v[0], 'put': v[1]}
@@ -75,7 +99,12 @@ def bybit(asset):
     if data.get('retCode') != 0:
         raise ValueError('Bybit API error: ' + str(data.get('retMsg', 'unknown')))
     rows = []
+    seen = set()
     for item in data.get('result', {}).get('list', []):
+        symbol = item.get('symbol')
+        if symbol in seen:
+            raise ValueError('Bybit duplicate instrument')
+        seen.add(symbol)
         parts = item.get('symbol', '').split('-')
         if len(parts) != 4 or parts[0] != asset:
             continue
@@ -92,31 +121,99 @@ def bybit(asset):
 
 
 def deribit(asset):
-    data = get_json('https://www.deribit.com/api/v2/public/get_book_summary_by_currency',
-                    {'currency': asset, 'kind': 'option'})
-    if 'error' in data or not isinstance(data.get('result'), list):
-        raise ValueError('Deribit API error or invalid response')
+    """Join one REST snapshot with active inverse option metadata and index.
+
+    OI is already in base-coin units; multiplying it by contract size again
+    would double-count. Prices/IV in summaries have no per-field timestamp.
+    """
+    start = datetime.now(timezone.utc)
+    base = 'https://www.deribit.com/api/v2/public/'
+    meta = get_json(base + 'get_instruments', {'currency': asset, 'kind': 'option', 'expired': 'false'})
+    index = get_json(base + 'get_index_price', {'index_name': f'{asset.lower()}_usd'})
+    data = get_json(base + 'get_book_summary_by_currency', {'currency': asset, 'kind': 'option'})
     now = datetime.now(timezone.utc)
-    rows = []
-    for item in data['result']:
-        parts = item.get('instrument_name', '').split('-')
-        # Restrict to inverse coin-denominated contracts (exclude USDC options).
+    if (now - start).total_seconds() > 90:
+        raise ValueError('Deribit snapshot collection exceeded 90 seconds')
+    if not all(isinstance(x, dict) and 'error' not in x for x in (meta, index, data)):
+        raise ValueError('Deribit API error or invalid response')
+    if not isinstance(meta.get('result'), list) or not isinstance(data.get('result'), list):
+        raise ValueError('Deribit metadata or summary missing')
+    index_result = index.get('result')
+    price = number(index_result.get('index_price')) if isinstance(index_result, dict) else None
+    if price is None or price <= 0:
+        raise ValueError('Deribit index price unavailable')
+    active = {}
+    for inst in meta['result']:
+        if not isinstance(inst, dict):
+            raise ValueError('Malformed instrument metadata')
+        name = inst.get('instrument_name')
+        parts = name.split('-') if isinstance(name, str) else []
+        # Only BTC/ETH coin-settled inverse options, never USDC linear.
         if len(parts) != 4 or parts[0] != asset:
             continue
-        try:
-            expiry = datetime.strptime(parts[1], '%d%b%y').replace(hour=8, tzinfo=timezone.utc)
-            years = (expiry - now).total_seconds() / (365 * 86400)
-            strike, price = number(parts[2]), number(item.get('underlying_price'))
-            iv, oi = number(item.get('mark_iv')), number(item.get('open_interest'))
-            if any(v is None or v <= 0 for v in (years, strike, price, iv, oi)):
-                continue
-            sigma = iv / 100
-            d1 = (math.log(price / strike) + .5 * sigma * sigma * years) / (sigma * math.sqrt(years))
-            gamma = math.exp(-.5 * d1 * d1) / (price * sigma * math.sqrt(2 * math.pi * years))
-            rows.append((strike, parts[3], oi, gamma, price, expiry.date().isoformat(), iv))
-        except (ValueError, OverflowError, ZeroDivisionError):
+        if name in active:
+            raise ValueError('Deribit duplicate instrument metadata')
+        if inst.get('is_active') is not True or inst.get('state') != 'open':
             continue
-    return estimate(asset, 'Deribit', rows)
+        expiry = number(inst.get('expiration_timestamp'))
+        strike = number(inst.get('strike'))
+        size = number(inst.get('contract_size'))
+        side = {'call': 'C', 'put': 'P'}.get(inst.get('option_type'))
+        if (inst.get('kind') != 'option' or inst.get('base_currency') != asset
+                or strike is None or strike <= 0 or size is None or size <= 0
+                or expiry is None or side is None or parts[3] != side
+                or number(parts[2]) != strike):
+            raise ValueError('Deribit invalid instrument metadata')
+        if expiry <= now.timestamp() * 1000:
+            continue
+        active[name] = (strike, side, expiry, size)
+    if not active:
+        raise ValueError('Deribit no active inverse option metadata')
+    summaries = {}
+    for item in data['result']:
+        if not isinstance(item, dict):
+            raise ValueError('Malformed Deribit summary row')
+        name = item.get('instrument_name')
+        if name in summaries:
+            raise ValueError('Deribit duplicate instrument summary')
+        summaries[name] = item
+    missing = set(active) - set(summaries)
+    if missing:
+        raise ValueError(f'Deribit incomplete chain: {len(missing)} active instruments missing')
+    rows, excluded_zero, ledger = [], 0, []
+    for name, (strike, side, expiry_ms, size) in sorted(active.items()):
+        item = summaries[name]
+        forward, iv, oi = (number(item.get(k)) for k in ('underlying_price', 'mark_iv', 'open_interest'))
+        if oi is None or oi < 0:
+            raise ValueError(f'Deribit invalid OI for {name}')
+        if oi == 0:
+            excluded_zero += 1
+            continue
+        if forward is None or forward <= 0 or iv is None or iv <= 0:
+            raise ValueError(f'Deribit missing forward or IV for {name} with open interest')
+        years = (expiry_ms / 1000 - now.timestamp()) / (365 * 86400)
+        sigma = iv / 100
+        d1 = (math.log(forward / strike) + .5 * sigma * sigma * years) / (sigma * math.sqrt(years))
+        gamma_forward = math.exp(-.5 * d1 * d1) / (forward * sigma * math.sqrt(2 * math.pi * years))
+        # Sticky proportional forward: dF/dS = F/S; d²F/dS² = 0.
+        gamma_spot = gamma_forward * (forward / price) ** 2
+        expiry = datetime.fromtimestamp(expiry_ms / 1000, timezone.utc).date().isoformat()
+        rows.append((strike, side, oi, gamma_spot, price, expiry, iv))
+        ledger.append({'instrument': name, 'strike': strike, 'side': side,
+                       'expiry_ms': expiry_ms, 'contract_size_base': size,
+                       'oi_base': oi, 'forward': forward, 'index': price,
+                       'mark_iv_percent': iv, 'gamma_forward': gamma_forward,
+                       'gamma_spot_model': gamma_spot,
+                       'signed_gex': gamma_spot * oi * price * price * .01 * (1 if side == 'C' else -1)})
+    result = estimate(asset, 'Deribit', rows)
+    result['observedAt'] = now.isoformat()
+    result['coverage'].update({'active': len(active), 'zero_oi': excluded_zero, 'missing_summary': len(missing)})
+    result['quality']['coverage'] = 'Active inverse metadata joined; exchange field timestamps unavailable'
+    result['quality']['collection_started_at'] = start.isoformat()
+    result['quality']['collection_finished_at'] = now.isoformat()
+    result['price_type'] = 'Deribit index'
+    result['instrument_ledger'] = ledger
+    return result
 
 
 def realized_volatility_7d(asset, now=None):
@@ -148,6 +245,18 @@ def realized_volatility_7d(asset, now=None):
         returns.append(math.log(p2 / p1))
     return statistics.stdev(returns) * math.sqrt(365 * 24) * 100
 
+
+
+def archive_calculation(asset, data):
+    """Store normalized per-instrument inputs and results with the raw responses."""
+    directory = os.getenv('RAW_SNAPSHOT_DIR')
+    if not directory:
+        return
+    os.makedirs(directory, exist_ok=True)
+    payload = json.dumps({'asset': asset, 'snapshot': data}, sort_keys=True, allow_nan=False).encode('utf8')
+    prefix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ') + '_normalized_' + asset + '_'
+    with tempfile.NamedTemporaryFile(mode='wb', prefix=prefix, suffix='.json', dir=directory, delete=False) as file:
+        file.write(payload)
 
 def reference_index_price(asset):
     """Fetch an independent spot index to sanity-check CryptoGamma snapshots."""

@@ -35,9 +35,18 @@ jobs:
         env:
           CRYPTOGAMMA_API_TOKEN: ${{ secrets.CRYPTOGAMMA_API_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          RAW_SNAPSHOT_DIR: raw-snapshots
           PAGES_OUTPUT_DIR: pages-output
           PAGES_BASE_URL: ${{ vars.PAGES_ENABLED == 'true' && format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) || '' }}
         run: python bot.py
+      - name: Archive raw public market responses
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-market-snapshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: raw-snapshots/
+          if-no-files-found: warn
+          retention-days: 30
       - name: Save message IDs
         if: always()
         run: |

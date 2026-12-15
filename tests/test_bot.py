@@ -151,8 +151,13 @@ class SourcesTests(unittest.TestCase):
 
     @patch('sources.get_json')
     def test_deribit(self, get):
-        get.return_value = {'result': [{'instrument_name': 'BTC-30DEC30-100-C', 'underlying_price': 100,
-                                        'open_interest': 2, 'mark_iv': 50}]}
+        expiry = int(datetime(2030, 12, 30, 8, tzinfo=timezone.utc).timestamp() * 1000)
+        metadata = {'instrument_name': 'BTC-30DEC30-100-C', 'is_active': True, 'state': 'open',
+                    'kind': 'option', 'base_currency': 'BTC', 'strike': 100, 'contract_size': 1,
+                    'option_type': 'call', 'expiration_timestamp': expiry}
+        get.side_effect = [{'result': [metadata]}, {'result': {'index_price': 100}},
+                           {'result': [{'instrument_name': metadata['instrument_name'], 'underlying_price': 100,
+                                        'open_interest': 2, 'mark_iv': 50}]}]
         self.assertGreater(sources.deribit('BTC')['metrics']['netGamma'], 0)
 
     @patch('bot.sources.bybit')
@@ -163,7 +168,8 @@ class SourcesTests(unittest.TestCase):
         cg.side_effect = requests.HTTPError('401')
         deribit.side_effect = ValueError('no data')
         bybit.return_value = sources.estimate('BTC', 'Bybit', [(100., 'C', 2., .01, 100.)])
-        with patch.object(bot.sources, 'realized_volatility_7d', return_value=50):
+        with patch.object(bot.sources, 'realized_volatility_7d', return_value=50), \
+             patch.dict(os.environ, {'ALLOW_UNVERIFIED_BYBIT': '1'}):
             self.assertEqual(bot.get_gamma_data('BTC')['source'], 'Bybit')
         cg.assert_not_called()
 
@@ -305,7 +311,8 @@ class SourcesTests(unittest.TestCase):
             self.assertTrue(os.path.isfile(os.path.join(d, 'site', 'index.html')))
             self.assertTrue(os.path.isfile(os.path.join(d, 'site', 'btc.html')))
             self.assertTrue(os.path.isfile(os.path.join(d, 'site', 'eth.html')))
-            with patch.object(bot, 'get_3d_data', side_effect=[data, None]):
+            with patch.object(bot, 'get_3d_data', side_effect=[data, None]), \
+                 patch.object(bot, 'snapshot_fingerprint', side_effect=['changed-btc', 'changed-eth']):
                 bot.main()
             self.assertFalse(os.path.exists(os.path.join(d, 'site', 'index.html')))
             self.assertFalse(os.path.exists(os.path.join(d, 'site', 'eth.html')))
