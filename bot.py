@@ -2,10 +2,23 @@ import os
 import json
 import requests
 from datetime import datetime, timezone, timedelta
-from playwright.sync_api import sync_playwright
+import math
+import tempfile
+from contextlib import ExitStack
+from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
 
-API_TOKEN = os.environ["CRYPTOGAMMA_API_TOKEN"]
-DISCORD_WEBHOOK_URL = os.environ["DISCORD_WEBHOOK_URL"]
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import plotly.graph_objects as go
+import numpy as np
+import shutil
+import time
+import hashlib
+import sources
+
+API_TOKEN = os.getenv("CRYPTOGAMMA_API_TOKEN", "")
+DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
 
 ASSETS = ["BTC", "ETH"]
 API_URL = "https://cryptogamma.io/api/public/snapshot"
@@ -14,54 +27,243 @@ MESSAGE_FILE = "last_messages.json"
 
 
 def get_gamma_data(asset):
-    headers = {
-        "Authorization": f"Bearer {API_TOKEN}",
-        "Accept": "application/json",
-    }
+    failures = []
+    # CryptoGamma's snapshot is aggregate-only, so it cannot produce a
+    # strike chart. Use a complete, internally consistent exchange chain.
+    providers = [("Deribit", lambda: sources.deribit(asset))]
+    if os.getenv('ALLOW_UNVERIFIED_BYBIT') == '1':
+        providers.append(("Bybit", lambda: sources.bybit(asset)))
+    for name, fetch in providers:
+        try:
+            data = fetch()
+            validate_strike_profile(data)
+            if data.get('estimated'):
+                try:
+                    rv = sources.realized_volatility_7d(asset)
+                    data.setdefault('volatilityData', {})['realizedVol'] = f'{rv:.6f}%'
+                    data['volatilityData']['realizedSource'] = 'Deribit index 7d hourly'
+                except (requests.RequestException, ValueError, KeyError, TypeError, OverflowError) as exc:
+                    print(f"{asset}: RV unavailable: {type(exc).__name__}")
+            print(f"{asset}: using {name}")
+            return data
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            failures.append(f"{name}: {type(exc).__name__}: {exc}")
+            print(f"{asset}: {failures[-1]}")
+    raise RuntimeError(f"{asset}: all sources failed: " + "; ".join(failures))
 
-    response = requests.get(
-        API_URL,
-        headers=headers,
-        params={"asset": asset},
-        timeout=30
-    )
 
+
+def validate_strike_profile(data):
+    if not isinstance(data, dict) or not isinstance(data.get('profile'), list) or not data['profile']:
+        raise ValueError('option chain has no strike profile')
+    price = _to_float((data.get('squeezeLevels') or {}).get('currentPrice'))
+    if price is None or price <= 0:
+        raise ValueError('option chain has no valid price')
+    for row in data['profile']:
+        if not isinstance(row, dict):
+            raise ValueError('invalid strike profile row')
+        strike, call, put = (_to_float(row.get(k)) for k in ('strike', 'call', 'put'))
+        if strike is None or strike <= 0 or call is None or put is None:
+            raise ValueError('invalid strike profile values')
+    if not any(_to_float(r['call']) or _to_float(r['put']) for r in data['profile']):
+        raise ValueError('option chain has zero gamma across all strikes')
+
+def get_cryptogamma(asset):
+    response = requests.get(API_URL, headers={"Authorization": f"Bearer {API_TOKEN}",
+                                               "Accept": "application/json"},
+                            params={"asset": asset}, timeout=30)
     response.raise_for_status()
-    return response.json()
+    data = response.json()
+    if not isinstance(data, dict) or not isinstance(data.get("metrics"), dict):
+        raise ValueError("CryptoGamma returned invalid metrics")
+    metrics = data["metrics"]
+    levels = data.get("squeezeLevels")
+    price = _to_float(levels.get("currentPrice")) if isinstance(levels, dict) else None
+    net = _to_float(metrics.get("netGamma"))
+    sides = [_to_float(metrics.get(key)) for key in ("callGamma", "putGamma")]
+    # A zero net can be real when call and put gamma offset. An all-zero
+    # snapshot with a zero/missing price is an incomplete upstream response.
+    if price is None or price <= 0 or net is None:
+        raise ValueError("CryptoGamma snapshot has no valid price or net gamma")
+    if net == 0 and not any(value is not None and value != 0 for value in sides):
+        raise ValueError("CryptoGamma snapshot has no nonzero gamma data")
+    timestamp = data.get("generatedAt")
+    if not timestamp:
+        raise ValueError("CryptoGamma snapshot timestamp missing")
+    if timestamp:
+        try:
+            generated = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
+            if generated.tzinfo is None:
+                generated = generated.replace(tzinfo=timezone.utc)
+            age = datetime.now(timezone.utc) - generated.astimezone(timezone.utc)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("CryptoGamma snapshot has invalid timestamp") from exc
+        if age > timedelta(hours=24) or age < -timedelta(minutes=5):
+            raise ValueError("CryptoGamma snapshot timestamp is stale or in the future")
+    # A recent generatedAt alone does not prove that the underlying prices are
+    # fresh. Fail closed if the independent reference is unavailable.
+    reference = sources.reference_index_price(asset)
+    deviation = abs(price / reference - 1)
+    if deviation > 0.05:
+        raise ValueError(f"CryptoGamma price differs from Deribit index by {deviation:.1%}")
+    data['source'] = 'CryptoGamma'
+    return data
 
 
-def take_dashboard_screenshot(asset):
-    url = f"https://cryptogamma.io/dashboard/?asset={asset}"
-    filename = f"cryptogamma_{asset.lower()}.png"
+def select_chart_strikes(data, limit=12):
+    """Include both displayed watch levels, then rank remaining by gross GEX."""
+    profile = data['profile']
+    lower, upper = gamma_concentrations(data)
+    selected = [row for row in profile if row['strike'] in (lower, upper)]
+    chosen = {row['strike'] for row in selected}
+    ranked = sorted(profile, key=lambda row: (-(abs(row['call']) + abs(row['put'])), row['strike']))
+    selected.extend(row for row in ranked if row['strike'] not in chosen)
+    return sorted(selected[:limit], key=lambda row: row['strike'])
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
 
-        page = browser.new_page(
-            viewport={
-                "width": 1920,
-                "height": 1080
-            },
-            device_scale_factor=1
-        )
-
-        page.goto(
-            url,
-            wait_until="networkidle",
-            timeout=60000
-        )
-
-        # Tunggu chart dinamis selesai render
-        page.wait_for_timeout(5000)
-
-        page.screenshot(
-            path=filename,
-            full_page=True
-        )
-
-        browser.close()
-
+def create_chart(asset, data, filename):
+    """Readable overview for Discord; never infer levels not in the data."""
+    validate_strike_profile(data)
+    metrics = data.get('metrics', {}) or {}
+    price = (data.get('squeezeLevels', {}) or {}).get('currentPrice')
+    net = _to_float(metrics.get('netGamma'))
+    source = data.get('source', 'CryptoGamma')
+    estimated = data.get('estimated', False)
+    fig, ax = plt.subplots(figsize=(12, 8))
+    fig.patch.set_facecolor('#101827')
+    ax.set_facecolor('#182337')
+    fig.subplots_adjust(left=.20, right=.94, top=.70, bottom=.23)
+    fig.text(.07, .94, f'{asset}  |  GEX PER STRIKE', color='white', fontsize=21, weight='bold')
+    fig.text(.07, .885, f'Sumber: {source}  •  {_format_data_timestamp(data)}', color='#b7c7d9', fontsize=10)
+    fig.text(.07, .82, f"{data.get('price_type', 'Underlying median')}: {_format_price(price)}     Net GEX: {_format_signed_currency(net)}",
+             color='white', fontsize=16, weight='bold', parse_math=False)
+    unit = 'Estimasi USD per 1% perubahan harga' if estimated else 'Nilai agregat dilaporkan sumber (USD)'
+    fig.text(.07, .77, unit, color='#b7c7d9', fontsize=10)
+    profile = data.get('profile') or []
+    if profile:
+        # Select by gross call+put exposure; show signed net, not support/resistance.
+        top = select_chart_strikes(data)
+        values = [(r['call'] + r['put']) / 1e6 for r in top]
+        ax.barh(range(len(top)), values, color=['#30ce9a' if v >= 0 else '#ff7781' for v in values])
+        ax.set_yticks(range(len(top)), [f"${r['strike']:,.0f}" for r in top])
+        ax.set_ylabel('Strike (USD)', color='#d6e2ee')
+        ax.set_title('Net GEX per strike  •  strike pantauan + konsentrasi terbesar', color='white', loc='left', fontsize=11, pad=12)
+    ax.axvline(0, color='#e0e6ee', linewidth=.8)
+    ax.set_xlabel('Net GEX (juta USD' + (' per 1% pergerakan harga)' if estimated else ')'), color='#d6e2ee')
+    ax.tick_params(colors='#d6e2ee', labelsize=9)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    ax.grid(axis='x', color='#718096', alpha=.2)
+    ax.set_axisbelow(True)
+    fig.text(.07, .14, 'HIJAU = positif    •    MERAH = negatif    •    Semakin panjang, semakin besar nilainya',
+             color='#edf4fa', fontsize=10, weight='bold')
+    footer = ('Estimasi OI: call positif, put negatif. Arah posisi dealer sebenarnya tidak diketahui.\n' +
+              ('OI Deribit tertunda 8 jam' if source == 'Deribit' else 'Keterlambatan OI belum diverifikasi') + '; waktu harga/IV dan cakupan belum diverifikasi.' if estimated else
+              'Metrik agregat sesuai sumber; bukan prediksi harga atau sinyal beli/jual.')
+    fig.text(.07, .07, footer, color='#bdcadd', fontsize=9, linespacing=1.5)
+    try:
+        fig.savefig(filename, dpi=120, facecolor=fig.get_facecolor())
+    finally:
+        plt.close(fig)
     return filename
+
+
+SURFACE_COLORS = [[0, '#461075'], [0.18, '#123cd3'], [0.36, '#12a6e8'],
+                  [0.5, '#36dca1'], [0.68, '#a7ed27'], [0.84, '#ffe229'], [1, '#f04b18']]
+
+
+def surface_grid(data):
+    """Interpolate between strikes within expiry, never extrapolate.
+
+    Expiries are equally spaced categories, not a forecast or elapsed time scale.
+    """
+    cells = data.get('expiry_profile') or []
+    if not cells:
+        raise ValueError('No strike/expiry option data for 3D chart')
+    expiries = sorted({row['expiry'] for row in cells})
+    all_strikes = sorted({row['strike'] for row in cells})
+    # Limit rendering cost while retaining observed strikes across the range.
+    indices = np.unique(np.linspace(0, len(all_strikes) - 1, min(120, len(all_strikes)), dtype=int))
+    strikes = np.array([all_strikes[i] for i in indices], dtype=float)
+    matrix = np.full((len(expiries), len(strikes)), np.nan)
+    for index, expiry in enumerate(expiries):
+        group = sorted((r['strike'], (r['call'] + r['put']) / 1e6) for r in cells if r['expiry'] == expiry)
+        x, z = zip(*group)
+        if len(x) == 1:
+            matrix[index, strikes == x[0]] = z[0]
+        else:
+            matrix[index] = np.interp(strikes, x, z, left=np.nan, right=np.nan)
+    return strikes, expiries, matrix
+
+
+def create_3d_chart(asset, data, filename):
+    strikes, expiries, matrix = surface_grid(data)
+    fig = plt.figure(figsize=(13, 8), facecolor='#0d1726')
+    ax = fig.add_subplot(111, projection='3d', facecolor='#0d1726')
+    valid = np.isfinite(matrix)
+    bound = max(float(np.nanmax(np.abs(matrix))), 1e-12)
+    from matplotlib.colors import LinearSegmentedColormap, Normalize
+    cmap = LinearSegmentedColormap.from_list('gamma', [c[1] for c in SURFACE_COLORS])
+    x, y = np.meshgrid(strikes, np.arange(len(expiries)))
+    if len(strikes) >= 2 and len(expiries) >= 2 and np.any(valid[:-1, :-1] & valid[1:, :-1] & valid[:-1, 1:] & valid[1:, 1:]):
+        ax.plot_surface(x, y, matrix, cmap=cmap, norm=Normalize(-bound, bound), linewidth=0, antialiased=True)
+    else:
+        ax.scatter(x[valid], y[valid], matrix[valid], c=matrix[valid], cmap=cmap, norm=Normalize(-bound, bound), s=35)
+    ticks = np.unique(np.linspace(0, len(expiries)-1, min(8, len(expiries)), dtype=int))
+    ax.set_yticks(ticks, [expiries[i] for i in ticks], fontsize=8)
+    ax.set_xlabel('Strike (USD)', color='white', labelpad=12)
+    ax.set_ylabel('Expiry (UTC, urutan)', color='white', labelpad=15)
+    ax.set_zlabel('Net GEX / 1% (USD juta)', color='white', labelpad=10)
+    ax.set_title(f"{asset} • GAMMA SURFACE • {data.get('source')}\n{_format_data_timestamp(data)}", color='white')
+    ax.tick_params(colors='white', labelsize=8)
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.pane.set_facecolor((.05, .09, .15, 1))
+    ax.view_init(elev=23, azim=-58)
+    fig.text(.03, .025, 'Estimasi OI, bukan posisi dealer. ' + ('OI Deribit tertunda 8 jam' if data.get('source') == 'Deribit' else 'Keterlambatan OI belum diverifikasi') + '; waktu harga/IV dan cakupan tidak terverifikasi.\nSurface interpolasi antar strike dan expiry; expiry berjarak sama berdasarkan urutan.', color='white', fontsize=9)
+    try:
+        fig.savefig(filename, dpi=120, facecolor=fig.get_facecolor())
+    finally:
+        plt.close(fig)
+    return filename
+
+
+def create_interactive_3d(asset, data, filename):
+    strikes, expiries, matrix = surface_grid(data)
+    bound = max(float(np.nanmax(np.abs(matrix))), 1e-12)
+    # A surface needs at least one complete 2x2 region. Sparse chains remain
+    # visible as observed/interpolated points rather than a fabricated surface.
+    valid = np.isfinite(matrix)
+    has_surface = len(strikes) >= 2 and len(expiries) >= 2 and np.any(valid[:-1, :-1] & valid[1:, :-1] & valid[:-1, 1:] & valid[1:, 1:])
+    if has_surface:
+        trace = go.Surface(x=strikes.tolist(), y=list(range(len(expiries))), z=matrix.tolist(),
+                           colorscale=SURFACE_COLORS, cmin=-bound, cmax=bound, connectgaps=False,
+                           colorbar={'title': 'USD juta / 1%'},
+                           customdata=[[expiry] * len(strikes) for expiry in expiries],
+                           hovertemplate='Strike: $%{x:,.0f}<br>Expiry: %{customdata} UTC<br>Net GEX: $%{z:,.3f} juta / 1%<extra></extra>')
+    else:
+        cells = data['expiry_profile']
+        index = {expiry: i for i, expiry in enumerate(expiries)}
+        trace = go.Scatter3d(x=[r['strike'] for r in cells], y=[index[r['expiry']] for r in cells],
+                             z=[(r['call'] + r['put']) / 1e6 for r in cells], mode='markers',
+                             marker={'size': 4, 'color': [(r['call'] + r['put']) / 1e6 for r in cells],
+                                     'colorscale': SURFACE_COLORS, 'cmin': -bound, 'cmax': bound, 'showscale': True},
+                             customdata=[r['expiry'] for r in cells],
+                             hovertemplate='Strike: $%{x:,.0f}<br>Expiry: %{customdata}<br>Net GEX: $%{z:,.3f} juta / 1%<extra></extra>')
+    fig = go.Figure(trace)
+    fig.update_layout(title=f"{asset} • GAMMA SURFACE • {data.get('source', 'Unknown')}<br><sup>{_format_data_timestamp(data)}</sup>",
+        template='plotly_dark', margin={'l': 0, 'r': 0, 't': 80, 'b': 90},
+        scene={'xaxis_title': 'Strike (USD)', 'yaxis': {'title': 'Expiry (UTC, urutan)', 'tickmode': 'array',
+               'tickvals': list(range(len(expiries))), 'ticktext': expiries}, 'zaxis_title': 'Net GEX / 1% (USD juta)'},
+        annotations=[{'text': 'Estimasi OI; call + / put −. Bukan posisi dealer aktual atau prediksi.<br>' +
+                              ('OI Deribit tertunda 8 jam' if data.get('source') == 'Deribit' else 'Keterlambatan OI belum diverifikasi') + '; waktu harga/IV dan cakupan belum terverifikasi.<br>' +
+                              'Surface interpolasi antar strike dan expiry; tanpa ekstrapolasi. Expiry berjarak sama.',
+                      'xref': 'paper', 'yref': 'paper', 'x': .5, 'y': -.13, 'showarrow': False, 'font': {'size': 11}}])
+    fig.write_html(filename, include_plotlyjs=True, full_html=True, config={'responsive': True, 'displaylogo': False})
+    return filename
+
+def get_3d_data(asset, data):
+    # Never silently combine a different venue's 3D data with the 2D report.
+    return data if data.get('expiry_profile') else None
 
 
 def _to_float(value):
@@ -80,7 +282,8 @@ def _to_float(value):
         text = text[:-1]
 
     try:
-        return float(text) * multiplier
+        number = float(text) * multiplier
+        return number if math.isfinite(number) else None
     except ValueError:
         return None
 
@@ -168,7 +371,7 @@ def _format_volatility_premium(implied_value, realized_value, api_premium=None):
 
 def _format_data_timestamp(data):
     """Prefer API generatedAt; fall back to local retrieval time honestly."""
-    generated_at = data.get("generatedAt")
+    generated_at = data.get("generatedAt") or data.get("observedAt")
     if generated_at:
         try:
             timestamp = datetime.fromisoformat(
@@ -178,7 +381,7 @@ def _format_data_timestamp(data):
                 timestamp = timestamp.replace(tzinfo=timezone.utc)
             wib = timezone(timedelta(hours=7))
             local_timestamp = timestamp.astimezone(wib)
-            return f"Updated {local_timestamp.strftime('%d %b %Y, %H:%M WIB')}"
+            return f"{'Retrieved' if data.get('observedAt') else 'Updated'} {local_timestamp.strftime('%d %b %Y, %H:%M WIB')}"
         except (TypeError, ValueError):
             pass
 
@@ -187,206 +390,279 @@ def _format_data_timestamp(data):
     return f"Retrieved {retrieved_at.strftime('%d %b %Y, %H:%M WIB')}"
 
 
+def gamma_concentrations(data):
+    """Strongest put gamma below and call gamma above spot, not S/R predictions."""
+    price = _to_float((data.get('squeezeLevels') or {}).get('currentPrice'))
+    if price is None or price <= 0:
+        return None, None
+    below, above = [], []
+    for row in data.get('profile') or []:
+        if not isinstance(row, dict):
+            continue
+        strike, call, put = (_to_float(row.get(k)) for k in ('strike', 'call', 'put'))
+        if strike is None or strike <= 0:
+            continue
+        if strike < price and put is not None and put < 0:
+            below.append((abs(put), strike))
+        if strike > price and call is not None and call > 0:
+            above.append((call, strike))
+    # Tie goes to the strike nearest spot, for deterministic output.
+    put_wall = max(below, key=lambda p: (p[0], p[1]))[1] if below else None
+    call_wall = max(above, key=lambda p: (p[0], -p[1]))[1] if above else None
+    return put_wall, call_wall
+
+
 def build_message(asset, data):
-    metrics = data.get("metrics", {}) or {}
-    squeeze = data.get("squeezeLevels", {}) or {}
-    volatility = data.get("volatilityData", {}) or {}
-    flow = data.get("flowData", {}) or {}
-    risk = data.get("riskMetrics", {}) or {}
-
-    current_price = squeeze.get("currentPrice")
-    net_gamma = metrics.get("netGamma")
-
-    # Regime berasal dari bias API; label long/short gamma dihitung dari tanda Net GEX.
-    bias = _display_text(metrics.get("bias"))
-    net_gamma_number = _to_float(net_gamma)
-    if net_gamma_number is None:
-        gamma_regime = "Gamma Regime N/A"
-    elif net_gamma_number > 0:
-        gamma_regime = "Long Gamma"
-    elif net_gamma_number < 0:
-        gamma_regime = "Short Gamma"
+    metrics = data.get('metrics') or {}
+    squeeze = data.get('squeezeLevels') or {}
+    volatility = data.get('volatilityData') or {}
+    risk = data.get('riskMetrics') or {}
+    price = squeeze.get('currentPrice')
+    net = _to_float(metrics.get('netGamma'))
+    is_estimate = bool(data.get('estimated'))
+    if net is None:
+        regime, insight = 'tidak tersedia', 'Data gamma belum cukup untuk membaca kondisi.'
+    elif net > 0:
+        regime = 'positif (estimasi)' if is_estimate else 'positif (sumber)'
+        insight = ('Jika dealer benar-benar long gamma, hedging dapat meredam gerak; '
+                   'ini skenario, bukan prediksi naik/turun.')
+    elif net < 0:
+        regime = 'negatif (estimasi)' if is_estimate else 'negatif (sumber)'
+        insight = ('Jika dealer benar-benar short gamma, hedging dapat memperbesar gerak '
+                   'ke dua arah; bukan prediksi naik/turun.')
     else:
-        gamma_regime = "Neutral Gamma"
+        regime, insight = 'netral', 'Net GEX mendekati seimbang; arah harga tidak bisa disimpulkan.'
 
-    regime = gamma_regime if bias == "N/A" else f"{bias.upper()} ({gamma_regime})"
+    lines = [f"{asset} OPTIONS GAMMA EXPOSURE (GEX)",
+             f"{data.get('price_type', 'Underlying median')}: {_format_price(price)} | Net GEX: {_format_signed_currency(net)} ({regime})",
+             'GEX: estimasi per 1% gerak harga; strike dijumlahkan lintas expiry pada satu bursa.',
+             f"Call: {_format_signed_currency(metrics.get('callGamma'))} | Put: {_format_signed_currency(metrics.get('putGamma'))}\nGross: {_format_signed_currency(metrics.get('grossGamma'))} | {'Put/Call OI' if is_estimate else 'Put/Call (sumber)'}: {_format_ratio(metrics.get('putCallRatio'))}", '',
+             'KESIMPULAN', insight]
+    if is_estimate:
+        lower, upper = gamma_concentrations(data)
+        lines.extend(['', 'STRIKE UNTUK DIPANTAU (konsentrasi gamma)',
+                      f"• Put terbesar di bawah harga: {_format_price(lower) if lower is not None else 'tidak ada data'}",
+                      f"• Call terbesar di atas harga: {_format_price(upper) if upper is not None else 'tidak ada data'}"])
+        if lower is not None and upper is not None:
+            lines.append(f"• Pantau respons harga di {_format_price(lower)} dan {_format_price(upper)}; menembus level bukan konfirmasi arah.")
+        elif lower is not None or upper is not None:
+            lines.append('• Hanya satu sisi teridentifikasi; tunggu konfirmasi dari pergerakan harga.')
+        lines.append('• Ini bukan support/resistance pasti; breakout tidak dapat disimpulkan dari OI saja.')
+    else:
+        lines.extend(['', 'LEVEL DARI SUMBER',
+                      f"• Support: {_format_price(squeeze.get('support'))} | Resistance: {_format_price(squeeze.get('resistance'))} | Breakout: {_format_price(squeeze.get('breakout'))}",
+                      '• Level model sumber; bukan jaminan harga akan memantul atau menembus.'])
 
-    realized_vol = volatility.get("realizedVol")
-    implied_vol = volatility.get("impliedVol")
-    volatility_premium = _format_volatility_premium(
-        implied_vol,
-        realized_vol,
-        volatility.get("volPremium"),
-    )
-
-    hedging_flow = risk.get("deltaHedging")
-    if hedging_flow in (None, ""):
-        call_flow = _display_text(flow.get("callFlow"))
-        put_flow = _display_text(flow.get("putFlow"))
-        if call_flow == "N/A" and put_flow == "N/A":
-            hedging_flow = "N/A"
-        else:
-            hedging_flow = f"Calls: {call_flow} / Puts: {put_flow}"
-
-    data_timestamp = _format_data_timestamp(data)
-
-    return (
-        f"{asset} OPTIONS GAMMA EXPOSURE (GEX)\n"
-        f"Price: {_format_price(current_price)}  |  Regime: {regime}\n\n"
-        f"GAMMA PROFILE\n"
-        f"• Net GEX: {_format_signed_currency(net_gamma)}  "
-        f"(Calls: {_format_signed_currency(metrics.get('callGamma'))} / "
-        f"Puts: {_format_signed_currency(metrics.get('putGamma'))})\n"
-        f"• Put/Call Ratio: {_format_ratio(metrics.get('putCallRatio'))}\n\n"
-        f"KEY STRIKE LEVELS\n"
-        f"• Breakout: {_format_price(squeeze.get('breakout'))}\n"
-        f"• Resistance: {_format_price(squeeze.get('resistance'))}\n"
-        f"• Support: {_format_price(squeeze.get('support'))}\n\n"
-        f"VOLATILITY & DEALER RISK\n"
-        f"• IV vs RV: {_format_volatility(implied_vol)} vs "
-        f"{_format_volatility(realized_vol)} ({volatility_premium})\n"
-        f"• Hedging Flow: {_display_text(hedging_flow)}\n"
-        f"• Squeeze Risk: {_display_text(risk.get('squeezeRisk'))}  |  "
-        f"Pin Risk: {_display_text(risk.get('pinRisk'))}\n\n"
-        f"{data_timestamp} • cryptogamma.io\n"
-        f"https://cryptogamma.io/dashboard/?asset={asset}"
-    )
+    iv, rv = volatility.get('impliedVol'), volatility.get('realizedVol')
+    lines.extend(['', 'VOLATILITAS (annualized)' if is_estimate else 'VOLATILITAS (sumber)'])
+    if is_estimate:
+        iv_detail = (f"IV ATM terdekat ({volatility.get('ivExpiry')}, strike {_format_price(volatility.get('ivStrike'))}): {_format_volatility(iv)}"
+                     if iv is not None else 'IV ATM: tidak tersedia')
+        rv_detail = f"RV 7 hari (indeks Deribit): {_format_volatility(rv)}" if rv is not None else 'RV 7 hari: tidak tersedia'
+        lines.append(f"• {iv_detail} | {rv_detail}")
+        if iv is not None and rv is not None:
+            difference = _volatility_as_percent(iv) - _volatility_as_percent(rv)
+            lines.append(f"• IV − RV: {difference:+.1f} poin persentase; expiry IV dan periode RV dapat berbeda.")
+        lines.append('• Flow hedging, squeeze & pin: tidak tersedia dari OI publik; tidak ditebak.')
+    else:
+        lines.append(f"• IV vs RV (sumber): {_format_volatility(iv)} vs {_format_volatility(rv)} ({_format_volatility_premium(iv, rv, volatility.get('volPremium'))})")
+        lines.append(f"• Risiko sumber — Hedging: {_display_text(risk.get('deltaHedging'))} | Squeeze: {_display_text(risk.get('squeezeRisk'))} | Pin: {_display_text(risk.get('pinRisk'))}")
+    quality = data.get('quality') or {}
+    coverage = data.get('coverage') or {}
+    if is_estimate:
+        lines.extend(['', 'DATA QUALITY: DEGRADED',
+                      f"• {_format_data_timestamp(data)} • {data.get('source')} (waktu pengambilan, bukan waktu pasar).",
+                      f"• {quality.get('oi_notice', 'Waktu observasi OI tidak diketahui')}; waktu harga/IV tidak tersedia.",
+                      f"• {coverage.get('included_rows', '?')} instrumen dipakai; {coverage.get('active', '?')} aktif; {coverage.get('expiries', '?')} expiry.",
+                      f"• {quality.get('coverage', 'Cakupan aktif belum diverifikasi')}."])
+    lines.extend(['', f"{_format_data_timestamp(data)} • {data.get('source', 'CryptoGamma')}",
+                  'Estimasi GEX/OI per 1%: call + / put −. Posisi dealer aktual tidak diketahui.' if is_estimate
+                  else f"https://cryptogamma.io/dashboard/?asset={asset}"])
+    return '\n'.join(lines)
 
 def load_old_messages():
-    if not os.path.exists(MESSAGE_FILE):
-        return []
-
     try:
-        with open(MESSAGE_FILE, "r") as f:
-            return json.load(f)
-    except Exception:
-        return []
+        with open(MESSAGE_FILE) as f:
+            data = json.load(f)
+        # Legacy list has no asset mapping; keep until both assets are replaced.
+        if isinstance(data, list):
+            return {'legacy': [str(x) for x in data]}
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
 def save_message_ids(message_ids):
-    with open(MESSAGE_FILE, "w") as f:
+    temp = MESSAGE_FILE + '.tmp'
+    with open(temp, 'w') as f:
         json.dump(message_ids, f)
+    os.replace(temp, MESSAGE_FILE)
 
 
-def delete_old_messages():
-    old_messages = load_old_messages()
+def delete_message(message_id):
+    parts = urlsplit(DISCORD_WEBHOOK_URL)
+    url = urlunsplit((parts.scheme, parts.netloc, parts.path.rstrip('/') + '/messages/' + str(message_id), parts.query, ''))
+    for attempt in range(3):
+        try:
+            response = requests.delete(url, timeout=30)
+            if response.status_code in (200, 204):
+                print(f"Deleted old message {message_id}")
+                return True
+            if response.status_code == 404:
+                try:
+                    code = response.json().get('code')
+                except (ValueError, AttributeError):
+                    code = None
+                # Unknown webhook, channel, or thread is not proof that the
+                # message was deleted. Only Discord's Unknown Message is safe.
+                if code == 10008:
+                    print(f"Old message {message_id} already absent")
+                    return True
+                print(f"Cannot confirm deletion of {message_id}: HTTP 404 (Discord code {code})")
+                return False
+            if response.status_code == 429 and attempt < 2:
+                try:
+                    delay = float(response.json().get('retry_after', 1))
+                except (ValueError, TypeError, AttributeError):
+                    delay = 1
+                time.sleep(max(0, min(delay, 10)))
+                continue
+            if response.status_code >= 500 and attempt < 2:
+                time.sleep(attempt + 1)
+                continue
+            print(f"Failed to delete old message {message_id}: HTTP {response.status_code}")
+            return False
+        except requests.RequestException as exc:
+            print(f"Failed to delete old message {message_id}: {type(exc).__name__}")
+            if attempt < 2:
+                time.sleep(attempt + 1)
+    return False
 
-    if not old_messages:
-        print("Tidak ada pesan lama untuk dihapus.")
-        return
 
-    print(f"Menghapus {len(old_messages)} pesan lama...")
-
-    for message_id in old_messages:
-
-        delete_url = (
-            f"{DISCORD_WEBHOOK_URL}/messages/{message_id}"
-        )
-
-        response = requests.delete(
-            delete_url,
-            timeout=30
-        )
-
-        if response.status_code in (200, 204):
-            print(f"✅ Deleted: {message_id}")
-
-        elif response.status_code == 404:
-            print(f"Pesan {message_id} sudah tidak ada.")
-
-        else:
-            print(
-                f"⚠️ Gagal menghapus {message_id}: "
-                f"{response.status_code}"
-            )
-
-    # Setelah dihapus, kosongkan daftar
-    save_message_ids([])
-
-
-def send_discord(asset, message, image_path):
-    # ?wait=true membuat Discord mengembalikan data pesan
-    # sehingga kita mendapatkan Message ID.
-    webhook_url = DISCORD_WEBHOOK_URL + "?wait=true"
-
-    payload = {
-        "content": message
-    }
-
-    with open(image_path, "rb") as image_file:
-
-        response = requests.post(
-            webhook_url,
-            data={
-                "payload_json": json.dumps(payload)
-            },
-            files={
-                "file": (
-                    os.path.basename(image_path),
-                    image_file,
-                    "image/png"
-                )
-            },
-            timeout=60
-        )
-
+def send_discord(asset, message, image_paths):
+    if isinstance(image_paths, (str, os.PathLike)):
+        image_paths = [image_paths]
+    parts = urlsplit(DISCORD_WEBHOOK_URL)
+    query = dict(parse_qsl(parts.query, keep_blank_values=True))
+    query['wait'] = 'true'
+    webhook_url = urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(query), ''))
+    with ExitStack() as stack:
+        files = {f'files[{i}]': (os.path.basename(path), stack.enter_context(open(path, 'rb')), ('text/html' if str(path).lower().endswith('.html') else 'image/png'))
+                 for i, path in enumerate(image_paths)}
+        response = requests.post(webhook_url, data={'payload_json': json.dumps({'content': message})},
+                                 files=files, timeout=60)
     response.raise_for_status()
-
-    result = response.json()
-
-    message_id = result["id"]
-
-    print(f"✅ {asset} message sent: {message_id}")
-
+    message_id = response.json()['id']
+    print(f"{asset} message sent: {message_id}")
     return message_id
 
 
+def snapshot_fingerprint(data):
+    """Hash economic inputs/results, excluding retrieval-time-only metadata."""
+    stable = {key: data.get(key) for key in ('source', 'metrics', 'squeezeLevels', 'profile',
+                                              'expiry_profile', 'volatilityData', 'quality', 'instrument_ledger')}
+    if isinstance(stable.get('quality'), dict):
+        stable['quality'] = {k: v for k, v in stable['quality'].items()
+                             if k not in ('collection_started_at', 'collection_finished_at')}
+    return hashlib.sha256(json.dumps(stable, sort_keys=True, allow_nan=False).encode()).hexdigest()
+
+
 def main():
-
-    # ==================================================
-    # 1. HAPUS 2 PESAN GAMMA SEBELUMNYA
-    # ==================================================
-
-    delete_old_messages()
-
-    new_message_ids = []
-
-    # ==================================================
-    # 2. BUAT + KIRIM BTC DAN ETH
-    # ==================================================
-
-    for asset in ASSETS:
-
-        print(f"\nProcessing {asset}...")
-
-        # Ambil data CryptoGamma
-        data = get_gamma_data(asset)
-
-        # Screenshot dashboard
-        screenshot = take_dashboard_screenshot(asset)
-
-        # Buat teks
-        message = build_message(asset, data)
-
-        # Kirim ke Discord
-        message_id = send_discord(
-            asset,
-            message,
-            screenshot
-        )
-
-        new_message_ids.append(message_id)
-
-    # ==================================================
-    # 3. SIMPAN ID 2 PESAN BARU
-    # ==================================================
-
-    save_message_ids(new_message_ids)
-
-    print("\n================================")
-    print("✅ BTC + ETH berhasil dikirim.")
-    print("✅ Message IDs berhasil disimpan.")
-    print("================================")
+    if not DISCORD_WEBHOOK_URL:
+        raise RuntimeError('DISCORD_WEBHOOK_URL is required')
+    pages_dir = os.getenv('PAGES_OUTPUT_DIR')
+    pages_base = os.getenv('PAGES_BASE_URL', '').rstrip('/')
+    pages_ready = set()
+    if pages_dir:
+        os.makedirs(pages_dir, exist_ok=True)
+        for name in ('btc.html', 'eth.html', 'index.html'):
+            path = os.path.join(pages_dir, name)
+            if os.path.exists(path):
+                os.remove(path)
+    state = load_old_messages()
+    failed = False
+    succeeded = []
+    # IDs pending deletion survive failures and are retried on the next run.
+    pending = state.get('pending', [])
+    if not isinstance(pending, list):
+        pending = []
+    state['pending'] = [mid for mid in pending if not delete_message(mid)]
+    save_message_ids(state)
+    with tempfile.TemporaryDirectory() as directory:
+        for asset in ASSETS:
+            try:
+                data = get_gamma_data(asset)
+                sources.archive_calculation(asset, data)
+                fingerprint = snapshot_fingerprint(data)
+                fingerprints = state.setdefault('fingerprints', {})
+                if not isinstance(fingerprints, dict):
+                    fingerprints = state['fingerprints'] = {}
+                if state.get(asset) and fingerprints.get(asset) == fingerprint:
+                    print(f"{asset}: verified refresh unchanged; retaining existing Discord report")
+                    if pages_dir and data.get('expiry_profile'):
+                        try:
+                            create_interactive_3d(asset, data, os.path.join(pages_dir, f'{asset.lower()}.html'))
+                            pages_ready.add(asset)
+                        except Exception as exc:
+                            print(f"{asset}: Pages chart unavailable: {type(exc).__name__}")
+                    succeeded.append(asset)
+                    continue
+                chart = create_chart(asset, data, os.path.join(directory, f'{asset.lower()}_gamma.png'))
+                charts = [chart]
+                message = build_message(asset, data)
+                try:
+                    data_3d = get_3d_data(asset, data)
+                    if data_3d is None:
+                        raise ValueError('no expiry data')
+                    charts.append(create_3d_chart(asset, data_3d, os.path.join(directory, f'{asset.lower()}_gamma_3d.png')))
+                    message += f"\n3D: {data_3d['source']} • estimasi GEX saat ini per strike dan expiry, bukan prediksi."
+                    try:
+                        interactive = create_interactive_3d(asset, data_3d, os.path.join(directory, f'{asset.lower()}_gamma_3d_interaktif.html'))
+                        charts.append(interactive)
+                        message += " Unduh file HTML dan buka di browser untuk memutar dan zoom."
+                        if pages_dir:
+                            shutil.copyfile(interactive, os.path.join(pages_dir, f'{asset.lower()}.html'))
+                            pages_ready.add(asset)
+                        if pages_base:
+                            message += f"\nHalaman interaktif terbaru (setelah deploy): {pages_base}/{asset.lower()}.html"
+                    except Exception as exc:
+                        print(f"{asset}: interactive chart unavailable: {type(exc).__name__}")
+                        message += " Model interaktif tidak tersedia pada pembaruan ini."
+                except Exception as exc:
+                    print(f"{asset}: 3D chart unavailable: {type(exc).__name__}")
+                    message += "\nGrafik 3D tidak tersedia pada pembaruan ini."
+                message_id = send_discord(asset, message, charts)
+                old = state.get(asset)
+                state[asset] = message_id
+                fingerprints[asset] = fingerprint
+                if old:
+                    state['pending'].append(old)
+                # Persist the new ID before attempting deletion.
+                save_message_ids(state)
+                if old and delete_message(old):
+                    state['pending'].remove(old)
+                    save_message_ids(state)
+                succeeded.append(asset)
+            except Exception as exc:
+                # Avoid logging webhook URL or credentials from request exceptions.
+                print(f"{asset} failed: {type(exc).__name__}")
+                failed = True
+    if len(succeeded) == len(ASSETS):
+        legacy = state.get('legacy', [])
+        state['pending'].extend(legacy if isinstance(legacy, list) else [])
+        state.pop('legacy', None)
+        save_message_ids(state)
+        state['pending'] = [mid for mid in state['pending'] if not delete_message(mid)]
+        save_message_ids(state)
+    if pages_dir and pages_ready == set(ASSETS):
+        index = """<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>CGW Gamma Surface</title><style>body{font:18px system-ui;background:#101827;color:#e7edf5;max-width:720px;margin:10vh auto;padding:24px}a{color:#54deb4;display:inline-block;margin:12px 24px 12px 0}small{color:#bbc9da}</style><h1>CGW • Gamma Surface</h1><p>Model 3D interaktif BTC dan ETH dari snapshot workflow terakhir.</p><p><a href="btc.html">Buka BTC →</a><a href="eth.html">Buka ETH →</a></p><p><small>Estimasi OI, bukan posisi dealer aktual atau prediksi. Periksa waktu pada masing-masing grafik; halaman tidak real-time.</small></p></html>"""
+        with open(os.path.join(pages_dir, 'index.html'), 'w', encoding='utf-8') as file:
+            file.write(index)
+    if state.get('pending'):
+        print(f"WARNING: {len(state['pending'])} old message(s) still pending deletion; will retry next run. Check webhook, thread and permissions.")
+        failed = True
+    if failed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
