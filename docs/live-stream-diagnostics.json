@@ -1,0 +1,48 @@
+[
+  {
+    "asset": "BTC",
+    "snapshot_retrieved_at": "2026-12-16T07:30:28.256377+00:00",
+    "counts": {
+      "expected": 932,
+      "matched": 727,
+      "missing": 6,
+      "invalid": 0,
+      "stale_or_future": 0,
+      "iv_mismatch": 199
+    },
+    "complete_and_consistent": false,
+    "min_event_age_seconds": 0.4279470443725586,
+    "max_event_age_seconds": 0.4279470443725586,
+    "max_iv_difference_percentage_points": 0.960000000000008,
+    "iv_tolerance_percentage_points": 0.011,
+    "received_at": "2026-12-16T07:30:29.359947+00:00",
+    "limitations": [
+      "mark event time is not a forward or OI observation timestamp",
+      "REST and WebSocket inputs are asynchronous",
+      "consistency check does not validate the model or dealer positioning"
+    ]
+  },
+  {
+    "asset": "ETH",
+    "snapshot_retrieved_at": "2026-12-16T07:30:30.076990+00:00",
+    "counts": {
+      "expected": 645,
+      "matched": 395,
+      "missing": 4,
+      "invalid": 0,
+      "stale_or_future": 0,
+      "iv_mismatch": 246
+    },
+    "complete_and_consistent": false,
+    "min_event_age_seconds": 0.37188720703125,
+    "max_event_age_seconds": 0.37188720703125,
+    "max_iv_difference_percentage_points": 0.960000000000008,
+    "iv_tolerance_percentage_points": 0.011,
+    "received_at": "2026-12-16T07:30:31.106887+00:00",
+    "limitations": [
+      "mark event time is not a forward or OI observation timestamp",
+      "REST and WebSocket inputs are asynchronous",
+      "consistency check does not validate the model or dealer positioning"
+    ]
+  }
+]
