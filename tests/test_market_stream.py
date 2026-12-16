@@ -68,8 +68,6 @@ class MarkStreamTests(unittest.TestCase):
         self.assertTrue(sock.closed)
 
 
-if __name__ == '__main__': unittest.main()
-
 class MissingTickerTests(unittest.TestCase):
     def setUp(self):
         self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -100,3 +98,6 @@ class MissingTickerTests(unittest.TestCase):
         self.assertEqual(len(result), 1)
         self.assertEqual(stats['succeeded'], 0)
         self.assertEqual(len(stats['failures']), 1)
+
+
+if __name__ == '__main__': unittest.main()
