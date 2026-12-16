@@ -89,3 +89,33 @@ jobs:
       - name: Deploy GitHub Pages
         id: deploy
         uses: actions/deploy-pages@v4
+
+  branch-stream-check:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/74bff01d-cgw'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: arena/74bff01d-cgw
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Compare exchange mark snapshot and chain
+        id: diagnostic
+        continue-on-error: true
+        run: python stream_diagnostics.py > docs/live-stream-diagnostics.json
+      - name: Record diagnostic result on working branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/live-stream-diagnostics.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Record public mark stream diagnostics'
+            git push origin arena/74bff01d-cgw
+          fi
+      - name: Fail when snapshot incomplete
+        if: steps.diagnostic.outcome == 'failure'
+        run: exit 1
