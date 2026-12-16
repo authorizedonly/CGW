@@ -1,0 +1,218 @@
+[
+  {
+    "asset": "BTC",
+    "started_at_utc": "2026-12-16T07:24:48.965771+00:00",
+    "snapshot_retrieved_at": "2026-12-16T07:24:49.437756+00:00",
+    "finished_at_utc": "2026-12-16T07:24:50.382005+00:00",
+    "coverage": {
+      "included_rows": 932,
+      "input_rows": 932,
+      "excluded_rows": 0,
+      "expiries": 11,
+      "active": 1032,
+      "zero_oi": 100,
+      "missing_summary": 0
+    },
+    "selected": 8,
+    "matched": 5,
+    "failures": [
+      {
+        "instrument": "BTC-25DEC26-230000-C",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "BTC-26MAR27-68000-C",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "BTC-24SEP27-220000-P",
+        "error": "HTTPError"
+      }
+    ],
+    "comparisons": [
+      {
+        "instrument": "BTC-25DEC26-45000-P",
+        "ticker_timestamp_ms": 1797405889489,
+        "ticker_age_seconds": 0.074,
+        "strike": 45000.0,
+        "expiry_ms": 1798185600000.0,
+        "index_price": 44195.38,
+        "forward": 44142.94,
+        "mark_iv_percent": 71.9,
+        "interest_rate_source": 0.0,
+        "oi_base": 6601.8,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 8e-05,
+        "model_gamma_forward_zero_discount": 7.942481011628527e-05,
+        "model_gamma_index_proportional_forward": 7.9236439022679e-05,
+        "absolute_difference": 5.751898837147364e-07,
+        "relative_difference": 0.007189873546434205
+      },
+      {
+        "instrument": "BTC-25DEC26-40000-P",
+        "ticker_timestamp_ms": 1797405889288,
+        "ticker_age_seconds": 0.386,
+        "strike": 40000.0,
+        "expiry_ms": 1798185600000.0,
+        "index_price": 44195.38,
+        "forward": 44142.94,
+        "mark_iv_percent": 87.65,
+        "interest_rate_source": 0.0,
+        "oi_base": 9223.9,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 5e-05,
+        "model_gamma_forward_zero_discount": 4.8224146385426355e-05,
+        "model_gamma_index_proportional_forward": 4.8109773619793656e-05,
+        "absolute_difference": 1.7758536145736479e-06,
+        "relative_difference": 0.035517072291472954
+      },
+      {
+        "instrument": "BTC-16DEC26-44000-P",
+        "ticker_timestamp_ms": 1797405889489,
+        "ticker_age_seconds": 0.337,
+        "strike": 44000.0,
+        "expiry_ms": 1797408000000.0,
+        "index_price": 44195.39,
+        "forward": 44180.05,
+        "mark_iv_percent": 87.79,
+        "interest_rate_source": 0.0,
+        "oi_base": 325.7,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 0.00107,
+        "model_gamma_forward_zero_discount": 0.0010674565314257776,
+        "model_gamma_index_proportional_forward": 0.0010667156423244857,
+        "absolute_difference": 2.543468574222425e-06,
+        "relative_difference": 0.0023770734338527336
+      },
+      {
+        "instrument": "BTC-25DEC26-44000-P",
+        "ticker_timestamp_ms": 1797405889534,
+        "ticker_age_seconds": 0.407,
+        "strike": 44000.0,
+        "expiry_ms": 1798185600000.0,
+        "index_price": 44195.39,
+        "forward": 44142.9,
+        "mark_iv_percent": 74.39,
+        "interest_rate_source": 0.0,
+        "oi_base": 4422.2,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 8e-05,
+        "model_gamma_forward_zero_discount": 7.697639244693383e-05,
+        "model_gamma_index_proportional_forward": 7.679365431820225e-05,
+        "absolute_difference": 3.0236075530661803e-06,
+        "relative_difference": 0.03779509441332725
+      },
+      {
+        "instrument": "BTC-16DEC26-40000-P",
+        "ticker_timestamp_ms": 1797405888874,
+        "ticker_age_seconds": 1.177,
+        "strike": 40000.0,
+        "expiry_ms": 1797408000000.0,
+        "index_price": 44195.39,
+        "forward": 44180.05,
+        "mark_iv_percent": 163.72,
+        "interest_rate_source": 0.0,
+        "oi_base": 85.8,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 0.0,
+        "model_gamma_forward_zero_discount": 7.108510015296129e-16,
+        "model_gamma_index_proportional_forward": 7.103576214769635e-16,
+        "absolute_difference": 7.108510015296129e-16,
+        "relative_difference": null
+      }
+    ],
+    "limitations": [
+      "Sampled tickers only; not chain-wide verification.",
+      "Ticker timestamp is not a per-field observation timestamp.",
+      "OI is reported with an eight-hour delay; exact OI observation time unknown.",
+      "Comparison is diagnostic, not permission to publish a zero-gamma level."
+    ]
+  },
+  {
+    "asset": "ETH",
+    "started_at_utc": "2026-12-16T07:24:50.382594+00:00",
+    "snapshot_retrieved_at": "2026-12-16T07:24:50.721401+00:00",
+    "finished_at_utc": "2026-12-16T07:24:51.756719+00:00",
+    "coverage": {
+      "included_rows": 645,
+      "input_rows": 645,
+      "excluded_rows": 0,
+      "expiries": 11,
+      "active": 768,
+      "zero_oi": 123,
+      "missing_summary": 0
+    },
+    "selected": 8,
+    "matched": 2,
+    "failures": [
+      {
+        "instrument": "ETH-25DEC26-1400-P",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "ETH-16DEC26-1400-C",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "ETH-16DEC26-1380-P",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "ETH-16DEC26-1250-P",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "ETH-25DEC26-2700-C",
+        "error": "HTTPError"
+      },
+      {
+        "instrument": "ETH-24SEP27-7000-C",
+        "error": "HTTPError"
+      }
+    ],
+    "comparisons": [
+      {
+        "instrument": "ETH-25DEC26-1500-P",
+        "ticker_timestamp_ms": 1797405890377,
+        "ticker_age_seconds": 0.454,
+        "strike": 1500.0,
+        "expiry_ms": 1798185600000.0,
+        "index_price": 1392.64,
+        "forward": 1391.79,
+        "mark_iv_percent": 65.72,
+        "interest_rate_source": 0.0,
+        "oi_base": 22172.0,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 0.00221,
+        "model_gamma_forward_zero_discount": 0.002211851794555227,
+        "model_gamma_index_proportional_forward": 0.0022091526041365796,
+        "absolute_difference": 1.8517945552269308e-06,
+        "relative_difference": 0.0008379160883379776
+      },
+      {
+        "instrument": "ETH-26MAR27-1600-P",
+        "ticker_timestamp_ms": 1797405890377,
+        "ticker_age_seconds": 1.244,
+        "strike": 1600.0,
+        "expiry_ms": 1806048000000.0,
+        "index_price": 1392.64,
+        "forward": 1398.26,
+        "mark_iv_percent": 67.09,
+        "interest_rate_source": 0.0,
+        "oi_base": 3520.0,
+        "oi_observation_timestamp": null,
+        "exchange_gamma": 0.0008,
+        "model_gamma_forward_zero_discount": 0.0007949689622865875,
+        "model_gamma_index_proportional_forward": 0.0008013981045248811,
+        "absolute_difference": 5.031037713412539e-06,
+        "relative_difference": 0.006288797141765673
+      }
+    ],
+    "limitations": [
+      "Sampled tickers only; not chain-wide verification.",
+      "Ticker timestamp is not a per-field observation timestamp.",
+      "OI is reported with an eight-hour delay; exact OI observation time unknown.",
+      "Comparison is diagnostic, not permission to publish a zero-gamma level."
+    ]
+  }
+]
