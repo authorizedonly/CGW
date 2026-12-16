@@ -73,7 +73,7 @@ def compare_marks(snapshot, marks, received_at, max_age_seconds=90, iv_tolerance
         by_name[name] = event
     counts = {'expected': len(ledger), 'matched': 0, 'missing': 0, 'invalid': 0,
               'stale_or_future': 0, 'iv_mismatch': 0}
-    ages, differences = [], []
+    ages, differences, mismatches, missing_names = [], [], [], []
     seen = set()
     for item in ledger:
         name = item['instrument']
@@ -83,6 +83,8 @@ def compare_marks(snapshot, marks, received_at, max_age_seconds=90, iv_tolerance
         mark = by_name.get(name)
         if mark is None:
             counts['missing'] += 1
+            if len(missing_names) < 8:
+                missing_names.append(name)
             continue
         try:
             timestamp, iv, expected = float(mark['timestamp']), float(mark['iv']), float(item['mark_iv_percent'])
@@ -99,9 +101,12 @@ def compare_marks(snapshot, marks, received_at, max_age_seconds=90, iv_tolerance
             counts['stale_or_future'] += 1
         elif diff > iv_tolerance_pp:
             counts['iv_mismatch'] += 1
+            if len(mismatches) < 12:
+                mismatches.append({'instrument': name, 'stream_iv_decimal': iv, 'rest_iv_percent': expected, 'difference_pp': diff})
         else:
             counts['matched'] += 1
     return {'counts': counts, 'complete_and_consistent': counts['matched'] == counts['expected'],
+            'mismatch_examples': mismatches, 'missing_examples': missing_names,
             'min_event_age_seconds': min(ages) if ages else None,
             'max_event_age_seconds': max(ages) if ages else None,
             'max_iv_difference_percentage_points': max(differences) if differences else None,
