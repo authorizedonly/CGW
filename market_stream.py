@@ -14,7 +14,7 @@ class StreamError(ValueError):
     pass
 
 
-def collect_marks(asset, *, timeout=20, connector=websocket.create_connection):
+def collect_marks(asset, *, timeout=20, expected_names=None, connector=websocket.create_connection):
     if asset not in ('BTC', 'ETH') or timeout <= 0:
         raise ValueError('invalid stream request')
     channel = f'markprice.options.{asset.lower()}_usd'
@@ -27,10 +27,17 @@ def collect_marks(asset, *, timeout=20, connector=websocket.create_connection):
                                     'params': {'channels': [channel]}}))
         deadline = time.monotonic() + timeout
         acknowledged = False
-        initial = None
+        latest = {}
+        expected = set(expected_names or ())
+        # Frames may precede subscription acknowledgement or arrive in several
+        # batches. Merge updates by event timestamp; do not mistake the first
+        # notification for the entire initial universe.
         while time.monotonic() < deadline:
             connection.settimeout(max(.1, deadline - time.monotonic()))
-            msg = json.loads(connection.recv())
+            try:
+                msg = json.loads(connection.recv())
+            except websocket.WebSocketTimeoutException:
+                break
             if msg.get('id') == 1:
                 if msg.get('error') or channel not in msg.get('result', []):
                     raise StreamError('subscription rejected')
@@ -39,11 +46,20 @@ def collect_marks(asset, *, timeout=20, connector=websocket.create_connection):
             if params.get('channel') == channel:
                 data = params.get('data')
                 if not isinstance(data, list):
-                    raise StreamError('invalid initial mark payload')
-                if initial is None:
-                    initial = data
-            if acknowledged and initial is not None:
-                return initial, datetime.now(timezone.utc)
+                    raise StreamError('invalid mark payload')
+                for event in data:
+                    if not isinstance(event, dict) or not isinstance(event.get('instrument_name'), str):
+                        raise StreamError('invalid mark event')
+                    name = event['instrument_name']
+                    timestamp = event.get('timestamp')
+                    if not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
+                        raise StreamError('invalid mark timestamp')
+                    if name not in latest or timestamp > latest[name]['timestamp']:
+                        latest[name] = event
+            if acknowledged and latest and (not expected or expected.issubset(latest)):
+                return list(latest.values()), datetime.now(timezone.utc)
+        if acknowledged and latest:
+            return list(latest.values()), datetime.now(timezone.utc)
         raise StreamError('initial snapshot timeout')
     except (websocket.WebSocketException, TimeoutError, json.JSONDecodeError) as exc:
         raise StreamError('mark stream unavailable') from exc

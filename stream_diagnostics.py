@@ -12,7 +12,8 @@ def main():
     for asset in ('BTC', 'ETH'):
         try:
             data = sources.deribit(asset)
-            marks, received = market_stream.collect_marks(asset)
+            marks, received = market_stream.collect_marks(
+                asset, expected_names=[r['instrument'] for r in data['instrument_ledger']])
             result = market_stream.compare_marks(data, marks, received)
             out.append({'asset': asset, 'snapshot_retrieved_at': data['observedAt'], **result})
             ok &= result['complete_and_consistent']
