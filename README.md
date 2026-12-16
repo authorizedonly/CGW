@@ -83,3 +83,5 @@ Workflow menyimpan respons pasar publik mentah ke artifact GitHub Actions selama
 Ketika syarat tersebut suatu hari terpenuhi, grafik profil statis dan HTML ditambahkan ke pesan bersama gambar/HTML 3D yang ada; HTML profil menggunakan Plotly CDN dan memerlukan internet. Saat ini grafik hanya diuji dengan data sintetis. Penjelasan dan audit: [riset gamma](docs/GAMMA_PROFILE_RESEARCH.md); [laporan pengujian](docs/GAMMA_PROFILE_TESTING.md).
 
 Untuk menyelidiki mengapa Zero Gamma masih unavailable, lihat [rencana validasi dan diagnostik](docs/ZERO_GAMMA_SOLUTION.md). `python gamma_diagnostics.py BTC ETH --count 8` membandingkan sampel Greek ticker publik tanpa mengaktifkan gate atau mengirim ke Discord. Workflow diagnostik manual baru harus tersedia di default branch sebelum dapat dijalankan.
+
+Hasil perbandingan sampel live dan batasannya: [laporan diagnostik](docs/ZERO_GAMMA_SOLUTION.md#verification-in-this-sandbox); data event tersebut adalah snapshot historis, bukan harga saat ini.

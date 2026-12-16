@@ -45,6 +45,23 @@ class DiagnosticsTests(unittest.TestCase):
         with self.assertRaises(ValueError): gd.select_samples({'instrument_ledger': rows}, 100)
 
     @patch('gamma_diagnostics.time.sleep')
+    @patch('gamma_diagnostics.compare_ticker')
+    @patch('gamma_diagnostics.sources.get_json')
+    @patch('gamma_diagnostics.sources.deribit')
+    def test_rate_limit_retries_without_marking_verified(self, deribit, get, compare, sleep):
+        import requests
+        deribit.return_value = {'instrument_ledger': [self.row], 'coverage': {}, 'observedAt': '2026-01-01T00:00:00+00:00'}
+        response = requests.Response()
+        response.status_code = 429
+        get.side_effect = [requests.HTTPError(response=response), self.payload]
+        compare.return_value = {'instrument': self.row['instrument']}
+        result = gd.diagnose('BTC', 2)
+        self.assertEqual(result['matched'], 1)
+        self.assertFalse(result['failures'])
+        self.assertEqual(get.call_count, 2)
+        self.assertNotIn('greeks_verified', result)
+
+    @patch('gamma_diagnostics.time.sleep')
     @patch('gamma_diagnostics.sources.get_json')
     @patch('gamma_diagnostics.sources.deribit')
     def test_partial_failure_does_not_verify(self, deribit, get, sleep):
