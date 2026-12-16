@@ -1,0 +1,172 @@
+[
+  {
+    "asset": "BTC",
+    "retrieved_at": "2026-12-16T07:45:44.284134+00:00",
+    "quality": {
+      "status": "DEGRADED",
+      "market_timestamp": null,
+      "oi_observation_timestamp": null,
+      "oi_notice": "Deribit OI dilaporkan tertunda 8 jam",
+      "coverage": "Active inverse metadata joined; exchange field timestamps unavailable",
+      "collection_started_at": "2026-12-16T07:45:14.403197+00:00",
+      "collection_finished_at": "2026-12-16T07:45:44.284134+00:00",
+      "scenario_evidence": {
+        "method": "bounded_mark_stream_v1",
+        "complete": true,
+        "oi_matched": true,
+        "event_age_max_seconds": 28.412133932113647,
+        "window_seconds": 29.880937,
+        "fallback_count": 6
+      }
+    },
+    "coverage": {
+      "included_rows": 933,
+      "input_rows": 933,
+      "excluded_rows": 0,
+      "expiries": 11,
+      "active": 1032,
+      "zero_oi": 99,
+      "missing_summary": 0
+    },
+    "metrics": {
+      "netGamma": -64125740.138094425,
+      "callGamma": 53355689.157981604,
+      "putGamma": -117481429.29607603,
+      "grossGamma": 170837118.45405763,
+      "putCallRatio": 0.8182469679855221
+    },
+    "spot": 44464.89,
+    "regime": "Negative",
+    "reliable": true,
+    "stability_checked": true,
+    "stability_passed": true,
+    "range": [
+      35571.912000000004,
+      53357.86800000001
+    ],
+    "roots": [
+      {
+        "price": 51334.804297143884,
+        "below": "negative",
+        "above": "positive",
+        "bracket": [
+          51312.48306,
+          51401.412840000005
+        ],
+        "residual": 0.0052884966135025024
+      }
+    ],
+    "report": "**BTC OPTIONS GEX | DERIBIT**\n`Retrieved 16 Dec 2026, 14:45 WIB`\n\n**MARKET**\nIndex: **$44,464.89**\nNet GEX: **-$64.1M / 1%**\n\n**GEX BREAKDOWN**\nCall: +$53.4M | Put: -$117.5M\nGross: $170.8M | Put/Call OI: 0.82\n\n**ZERO GAMMA / GAMMA FLIP**\nLevel: **$51,334.80** (model estimate)\nDistance (spot \u2212 level): -$6,869.91 / -13.38% \u2022 Below\nModelled regime: Negative \u2022 Below: negative | Above: positive\n\n**KEY GAMMA LEVELS**\nPut concentration below price: **$40,000**\nCall concentration above price: **$50,000**\n\n**VOLATILITY**\nATM IV: **67.7%** (2026-12-16 | $44,500)\n7D RV (Deribit index): **N/A**\nIV \u2212 RV: **N/A**\n\n**INTERPRETATION**\nModelled net GEX is negative under the call-positive / put-negative convention. If dealers are short gamma, hedging may amplify moves in either direction. Actual dealer positioning is unknown.\n\n**DATA QUALITY: DEGRADED**\n933 / 1032 active instruments used \u2022 11 expiries\nDeribit OI has an 8-hour reporting delay. OI observation time unavailable. Field observation times unavailable; event/retrieval times only. IV/forward/index are asynchronous; roots are model-dependent.\n\n`Source: Deribit | Methodology: Estimated GEX, USD per 1%`",
+    "files": {
+      "strike_png_bytes": 100651,
+      "report_chars": 1158,
+      "profile_png_bytes": 104784,
+      "profile_html_bytes": 26154
+    }
+  },
+  {
+    "asset": "ETH",
+    "retrieved_at": "2026-12-16T07:46:12.432911+00:00",
+    "quality": {
+      "status": "DEGRADED",
+      "market_timestamp": null,
+      "oi_observation_timestamp": null,
+      "oi_notice": "Deribit OI dilaporkan tertunda 8 jam",
+      "coverage": "Active inverse metadata joined; exchange field timestamps unavailable",
+      "collection_started_at": "2026-12-16T07:45:45.398955+00:00",
+      "collection_finished_at": "2026-12-16T07:46:12.432911+00:00",
+      "scenario_evidence": {
+        "method": "bounded_mark_stream_v1",
+        "complete": true,
+        "oi_matched": true,
+        "event_age_max_seconds": 25.569911003112793,
+        "window_seconds": 27.033956,
+        "fallback_count": 4
+      }
+    },
+    "coverage": {
+      "included_rows": 645,
+      "input_rows": 645,
+      "excluded_rows": 0,
+      "expiries": 11,
+      "active": 768,
+      "zero_oi": 123,
+      "missing_summary": 0
+    },
+    "metrics": {
+      "netGamma": -3353857.4703750797,
+      "callGamma": 7933792.984104073,
+      "putGamma": -11287650.454479152,
+      "grossGamma": 19221443.438583225,
+      "putCallRatio": 0.5728854157310099
+    },
+    "spot": 1394.51,
+    "regime": "Negative",
+    "reliable": true,
+    "stability_checked": true,
+    "stability_passed": true,
+    "range": [
+      1115.608,
+      1673.4120000000003
+    ],
+    "roots": [
+      {
+        "price": 1415.5282762285408,
+        "below": "negative",
+        "above": "positive",
+        "bracket": [
+          1414.03314,
+          1416.82216
+        ],
+        "residual": -0.021217048168182373
+      },
+      {
+        "price": 1429.7155623509689,
+        "below": "positive",
+        "above": "negative",
+        "bracket": [
+          1427.97824,
+          1430.76726
+        ],
+        "residual": 0.013868056237697601
+      },
+      {
+        "price": 1436.2470907968038,
+        "below": "negative",
+        "above": "positive",
+        "bracket": [
+          1433.55628,
+          1436.3453
+        ],
+        "residual": -0.003133609890937805
+      },
+      {
+        "price": 1451.8658243761622,
+        "below": "positive",
+        "above": "negative",
+        "bracket": [
+          1450.2904,
+          1453.07942
+        ],
+        "residual": 0.002508634701371193
+      },
+      {
+        "price": 1467.2243994513674,
+        "below": "negative",
+        "above": "positive",
+        "bracket": [
+          1467.0245200000002,
+          1469.81354
+        ],
+        "residual": 0.005030438303947449
+      }
+    ],
+    "report": "**ETH OPTIONS GEX | DERIBIT**\n`Retrieved 16 Dec 2026, 14:46 WIB`\n\n**MARKET**\nIndex: **$1,394.51**\nNet GEX: **-$3.4M / 1%**\n\n**GEX BREAKDOWN**\nCall: +$7.9M | Put: -$11.3M\nGross: $19.2M | Put/Call OI: 0.57\n\n**ZERO GAMMA / GAMMA FLIP**\nMultiple crossings (5); nearest: **$1,415.53** (model estimate)\nDistance (spot \u2212 level): -$21.02 / -1.48% \u2022 Below\nModelled regime: Negative \u2022 Below: negative | Above: positive\n\n**KEY GAMMA LEVELS**\nPut concentration below price: **$1,300**\nCall concentration above price: **$1,400**\n\n**VOLATILITY**\nATM IV: **56.7%** (2026-12-16 | $1,400)\n7D RV (Deribit index): **N/A**\nIV \u2212 RV: **N/A**\n\n**INTERPRETATION**\nModelled net GEX is negative under the call-positive / put-negative convention. If dealers are short gamma, hedging may amplify moves in either direction. Actual dealer positioning is unknown.\n\n**DATA QUALITY: DEGRADED**\n645 / 768 active instruments used \u2022 11 expiries\nDeribit OI has an 8-hour reporting delay. OI observation time unavailable. Field observation times unavailable; event/retrieval times only. IV/forward/index are asynchronous; roots are model-dependent.\n\n`Source: Deribit | Methodology: Estimated GEX, USD per 1%`",
+    "files": {
+      "strike_png_bytes": 99909,
+      "report_chars": 1170,
+      "profile_png_bytes": 102662,
+      "profile_html_bytes": 26972
+    }
+  }
+]
