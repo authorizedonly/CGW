@@ -495,7 +495,8 @@ def build_message(asset, data):
     coverage_notice = coverage_notices.get(coverage_notice, coverage_notice)
     field_notice = 'Field observation times unavailable; event/retrieval times only.' if quality.get('market_timestamp') is None else None
     if quality.get('scenario_evidence'):
-        field_notice += ' IV/forward/index are asynchronous; roots are model-dependent.'
+        ev = quality['scenario_evidence']
+        field_notice += f" IV/forward/index asynchronous ({ev['window_seconds']:.0f}s window); roots model-dependent."
     if quality.get('oi_observation_timestamp') is None and 'observation time' not in oi_notice.lower():
         oi_notice += ' OI observation time unavailable.'
 

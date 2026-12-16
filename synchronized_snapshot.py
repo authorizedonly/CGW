@@ -17,7 +17,7 @@ def _utc(text):
     return dt.astimezone(timezone.utc)
 
 
-def assemble(asset, before, after, marks, fallback, *, max_window=90, max_event_age=90):
+def assemble(asset, before, after, marks, fallback, *, max_window=90, max_event_age=90, max_price_drift=.005):
     """Build new exposures at final retrieval time from one stream IV per row."""
     if asset not in ('BTC', 'ETH') or before.get('source') != 'Deribit' or after.get('source') != 'Deribit':
         raise ValueError('unsupported source or asset')
@@ -42,9 +42,13 @@ def assemble(asset, before, after, marks, fallback, *, max_window=90, max_event_
     if not 0 <= window <= max_window:
         raise ValueError('collection window exceeded')
     price = sources.number((after.get('squeezeLevels') or {}).get('currentPrice'))
-    if price is None or price <= 0:
+    old_price = sources.number((before.get('squeezeLevels') or {}).get('currentPrice'))
+    if price is None or price <= 0 or old_price is None or old_price <= 0:
         raise ValueError('invalid index')
-    rows, ledger, ages = [], [], []
+    index_drift = abs(price / old_price - 1)
+    if index_drift > max_price_drift:
+        raise ValueError('index drift exceeds limit')
+    rows, ledger, ages, forward_drifts = [], [], [], []
     for name, item in sorted(a.items()):
         previous, event = b[name], m[name]
         if not name.startswith(asset + '-'):
@@ -63,6 +67,13 @@ def assemble(asset, before, after, marks, fallback, *, max_window=90, max_event_
         years = (expiry / 1000 - end.timestamp()) / (365 * 86400)
         if years <= 0:
             raise ValueError('expired instrument')
+        old_forward = sources.number(previous.get('forward'))
+        if old_forward is None or old_forward <= 0:
+            raise ValueError('invalid initial forward')
+        forward_drift = abs(forward / old_forward - 1)
+        if forward_drift > max_price_drift:
+            raise ValueError('forward drift exceeds limit')
+        forward_drifts.append(forward_drift)
         voltime = iv * math.sqrt(years)
         d1 = (math.log(forward / strike) + voltime * voltime / 2) / voltime
         gamma_f = math.exp(-.5 * d1*d1) / (forward * voltime * math.sqrt(2*math.pi))
@@ -82,7 +93,9 @@ def assemble(asset, before, after, marks, fallback, *, max_window=90, max_event_
                               'collection_started_at': start.isoformat(), 'collection_finished_at': end.isoformat(),
                               'scenario_evidence': {'method': 'bounded_mark_stream_v1', 'complete': True,
                                                     'oi_matched': True, 'event_age_max_seconds': max(ages),
-                                                    'window_seconds': window, 'fallback_count': fallback['succeeded']}})
+                                                    'window_seconds': window, 'fallback_count': fallback['succeeded'],
+                                                    'index_drift_fraction': index_drift,
+                                                    'max_forward_drift_fraction': max(forward_drifts)}})
     result['price_type'] = 'Deribit index'
     result['instrument_ledger'] = ledger
     for key in ('realizedVol', 'realizedSource'):

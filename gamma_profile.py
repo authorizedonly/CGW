@@ -173,15 +173,23 @@ def calculate(snapshot, asset, range_fraction=None, steps=None, zero_fraction=No
                and isinstance(evidence.get('event_age_max_seconds'), (int, float))
                and -5 <= evidence['event_age_max_seconds'] <= 90
                and isinstance(evidence.get('window_seconds'), (int, float))
-               and 0 <= evidence['window_seconds'] <= 90)
+               and 0 <= evidence['window_seconds'] <= 90
+               and isinstance(evidence.get('index_drift_fraction'), (int, float))
+               and 0 <= evidence['index_drift_fraction'] <= .005
+               and isinstance(evidence.get('max_forward_drift_fraction'), (int, float))
+               and 0 <= evidence['max_forward_drift_fraction'] <= .005)
     # Stress fixed per-option IV +/- 2 volatility points and proportional
     # forwards +/- 0.5%. Each root must remain within 1% of spot and retain
     # direction/count. This is a limited scenario check, not a guarantee.
     stability = False
     if bounded:
         stability = True
-        for iv_shift, forward_shift in ((.02, 0), (-.02, 0), (0, .005), (0, -.005)):
-            stressed = [(k, oi, ratio * (1 + forward_shift), sigma + iv_shift, years, side, old)
+        cases = ((.02, 0, None), (-.02, 0, None), (0, .005, None), (0, -.005, None),
+                 (.02, 0, 1), (-.02, 0, 1), (.02, 0, -1), (-.02, 0, -1))
+        for iv_shift, forward_shift, target_side in cases:
+            stressed = [(k, oi, ratio * (1 + forward_shift),
+                         sigma + (iv_shift if target_side is None or side == target_side else 0),
+                         years, side, old)
                         for k, oi, ratio, sigma, years, side, old in rows]
             if any(r[3] <= 0 for r in stressed):
                 stability = False
@@ -197,9 +205,14 @@ def calculate(snapshot, asset, range_fraction=None, steps=None, zero_fraction=No
             if len(stress_roots) != len(roots):
                 stability = False
                 break
-            if any(abs(x['price'] - y['price']) > spot * .01 or x['below'] != y['below'] or x['above'] != y['above']
-                   for x, y in zip(roots, stress_roots)):
-                stability = False
+            for i, (root, stressed_root) in enumerate(zip(roots, stress_roots)):
+                gaps = [abs(root['price'] - other['price']) for j, other in enumerate(roots) if i != j]
+                max_move = min(spot * .01, min(gaps) * .25) if gaps else spot * .01
+                if (abs(root['price'] - stressed_root['price']) > max_move
+                        or root['below'] != stressed_root['below'] or root['above'] != stressed_root['above']):
+                    stability = False
+                    break
+            if not stability:
                 break
         reliable = stability and not ambiguous
     return {'spot': spot, 'grid': grid, 'values': values, 'roots': roots, 'primary': primary,

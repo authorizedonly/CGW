@@ -40,7 +40,7 @@ class SynchronizedTests(unittest.TestCase):
             self.assertLess(len(text.encode('utf-16-le')) // 2 + 400, 2000)
 
     def test_reject_missing_duplicates_stale_oi_and_out_of_window(self):
-        for mutation in ('missing', 'duplicate', 'stale', 'oi', 'metadata', 'window', 'fallback', 'mixed'):
+        for mutation in ('missing', 'duplicate', 'stale', 'oi', 'metadata', 'window', 'fallback', 'mixed', 'index_drift', 'forward_drift'):
             first, last, marks, fallback = inputs()
             if mutation == 'missing': marks.pop()
             if mutation == 'duplicate': marks.append(marks[0])
@@ -50,6 +50,8 @@ class SynchronizedTests(unittest.TestCase):
             if mutation == 'window': first['quality']['collection_started_at'] = '2025-12-31T23:50:00+00:00'
             if mutation == 'fallback': fallback['failures'] = ['error']
             if mutation == 'mixed': last['instrument_ledger'][0]['instrument'] = 'ETH-X'
+            if mutation == 'index_drift': last['squeezeLevels']['currentPrice'] *= 1.02
+            if mutation == 'forward_drift': last['instrument_ledger'][0]['forward'] *= 1.02
             with self.subTest(mutation=mutation), self.assertRaises(ValueError):
                 sync.assemble('BTC', first, last, marks, fallback)
 
