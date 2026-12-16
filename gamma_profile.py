@@ -178,9 +178,9 @@ def calculate(snapshot, asset, range_fraction=None, steps=None, zero_fraction=No
                and 0 <= evidence['index_drift_fraction'] <= .005
                and isinstance(evidence.get('max_forward_drift_fraction'), (int, float))
                and 0 <= evidence['max_forward_drift_fraction'] <= .005)
-    # Stress fixed per-option IV +/- 2 volatility points and proportional
-    # forwards +/- 0.5%. Each root must remain within 1% of spot and retain
-    # direction/count. This is a limited scenario check, not a guarantee.
+    # Stress IV globally and by option side +/- 2 volatility points, plus
+    # forwards +/- 0.5%; require stable count, direction and bounded movement.
+    # This is a limited scenario check, not a guarantee.
     stability = False
     if bounded:
         stability = True
