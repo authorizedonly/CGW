@@ -1,0 +1,44 @@
+name: Gamma model diagnostics
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare-public-tickers:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Compare model against sampled public tickers
+        id: ticker
+        continue-on-error: true
+        env:
+          RAW_SNAPSHOT_DIR: diagnostic-public-responses
+        run: |
+          mkdir -p diagnostics
+          python gamma_diagnostics.py BTC ETH --count 8 > diagnostics/ticker-comparison.json
+      - name: Compare full-chain mark-IV stream
+        id: stream
+        continue-on-error: true
+        run: python stream_diagnostics.py > diagnostics/stream-comparison.json
+      - name: Archive diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gamma-model-diagnostics-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            diagnostics/
+            diagnostic-public-responses/
+          if-no-files-found: warn
+          retention-days: 7
+      - name: Report diagnostic failure
+        if: steps.ticker.outcome == 'failure' || steps.stream.outcome == 'failure'
+        run: exit 1
