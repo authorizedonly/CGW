@@ -1,39 +1,103 @@
 [
   {
     "asset": "BTC",
-    "snapshot_retrieved_at": "2026-12-16T07:31:23.000106+00:00",
+    "snapshot_retrieved_at": "2026-12-16T07:32:32.172374+00:00",
     "counts": {
       "expected": 932,
-      "matched": 226,
-      "missing": 705,
+      "matched": 578,
+      "missing": 6,
       "invalid": 0,
       "stale_or_future": 0,
-      "iv_mismatch": 1
+      "iv_mismatch": 348
     },
     "complete_and_consistent": false,
     "mismatch_examples": [
       {
-        "instrument": "BTC-26MAR27-15000-P",
-        "stream_iv_decimal": 1.1789,
-        "rest_iv_percent": 117.91,
-        "difference_pp": 0.01999999999999602
+        "instrument": "BTC-16DEC26-42500-P",
+        "stream_iv_decimal": 1.1239,
+        "rest_iv_percent": 112.98,
+        "difference_pp": 0.5900000000000176
+      },
+      {
+        "instrument": "BTC-16DEC26-43000-P",
+        "stream_iv_decimal": 1.113,
+        "rest_iv_percent": 111.57,
+        "difference_pp": 0.269999999999996
+      },
+      {
+        "instrument": "BTC-16DEC26-44000-C",
+        "stream_iv_decimal": 0.8527,
+        "rest_iv_percent": 85.4,
+        "difference_pp": 0.13000000000000966
+      },
+      {
+        "instrument": "BTC-16DEC26-44000-P",
+        "stream_iv_decimal": 0.8531,
+        "rest_iv_percent": 85.4,
+        "difference_pp": 0.09000000000000341
+      },
+      {
+        "instrument": "BTC-16DEC26-45000-C",
+        "stream_iv_decimal": 0.6911,
+        "rest_iv_percent": 69.33,
+        "difference_pp": 0.21999999999999886
+      },
+      {
+        "instrument": "BTC-16DEC26-45500-C",
+        "stream_iv_decimal": 0.687,
+        "rest_iv_percent": 69.33,
+        "difference_pp": 0.6299999999999955
+      },
+      {
+        "instrument": "BTC-16DEC26-46000-C",
+        "stream_iv_decimal": 0.6911,
+        "rest_iv_percent": 69.35,
+        "difference_pp": 0.23999999999999488
+      },
+      {
+        "instrument": "BTC-16DEC26-46500-C",
+        "stream_iv_decimal": 0.764,
+        "rest_iv_percent": 75.55,
+        "difference_pp": 0.8500000000000085
+      },
+      {
+        "instrument": "BTC-16DEC26-47000-C",
+        "stream_iv_decimal": 0.8853,
+        "rest_iv_percent": 88.43,
+        "difference_pp": 0.09999999999999432
+      },
+      {
+        "instrument": "BTC-16DEC26-47500-C",
+        "stream_iv_decimal": 1.0116,
+        "rest_iv_percent": 101.43,
+        "difference_pp": 0.269999999999996
+      },
+      {
+        "instrument": "BTC-16DEC26-49000-C",
+        "stream_iv_decimal": 1.3587,
+        "rest_iv_percent": 136.67,
+        "difference_pp": 0.799999999999983
+      },
+      {
+        "instrument": "BTC-16DEC26-49500-C",
+        "stream_iv_decimal": 1.4567,
+        "rest_iv_percent": 145.89,
+        "difference_pp": 0.21999999999997044
       }
     ],
     "missing_examples": [
-      "BTC-16DEC26-40000-P",
-      "BTC-16DEC26-41000-P",
-      "BTC-16DEC26-42000-P",
-      "BTC-16DEC26-42500-P",
-      "BTC-16DEC26-43000-P",
-      "BTC-16DEC26-43500-C",
-      "BTC-16DEC26-43500-P",
-      "BTC-16DEC26-44000-C"
+      "BTC-18DEC26-22000-P",
+      "BTC-18DEC26-64000-C",
+      "BTC-18DEC26-65000-C",
+      "BTC-18DEC26-66000-C",
+      "BTC-18DEC26-68000-C",
+      "BTC-18DEC26-70000-C"
     ],
-    "min_event_age_seconds": 0.2161259651184082,
-    "max_event_age_seconds": 0.2161259651184082,
-    "max_iv_difference_percentage_points": 0.01999999999999602,
+    "min_event_age_seconds": 0.17423510551452637,
+    "max_event_age_seconds": 20.000235080718994,
+    "max_iv_difference_percentage_points": 0.960000000000008,
     "iv_tolerance_percentage_points": 0.011,
-    "received_at": "2026-12-16T07:31:23.912126+00:00",
+    "received_at": "2026-12-16T07:32:52.855235+00:00",
     "limitations": [
       "mark event time is not a forward or OI observation timestamp",
       "REST and WebSocket inputs are asynchronous",
@@ -42,14 +106,14 @@
   },
   {
     "asset": "ETH",
-    "snapshot_retrieved_at": "2026-12-16T07:31:24.665866+00:00",
+    "snapshot_retrieved_at": "2026-12-16T07:32:53.594523+00:00",
     "counts": {
       "expected": 645,
-      "matched": 383,
+      "matched": 245,
       "missing": 4,
       "invalid": 0,
       "stale_or_future": 0,
-      "iv_mismatch": 258
+      "iv_mismatch": 396
     },
     "complete_and_consistent": false,
     "mismatch_examples": [
@@ -132,11 +196,11 @@
       "ETH-18DEC26-2000-C",
       "ETH-18DEC26-2200-C"
     ],
-    "min_event_age_seconds": 0.3699178695678711,
-    "max_event_age_seconds": 0.3699178695678711,
+    "min_event_age_seconds": 0.1921539306640625,
+    "max_event_age_seconds": 19.997153997421265,
     "max_iv_difference_percentage_points": 0.960000000000008,
     "iv_tolerance_percentage_points": 0.011,
-    "received_at": "2026-12-16T07:31:25.724918+00:00",
+    "received_at": "2026-12-16T07:33:14.248154+00:00",
     "limitations": [
       "mark event time is not a forward or OI observation timestamp",
       "REST and WebSocket inputs are asynchronous",
