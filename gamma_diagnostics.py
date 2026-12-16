@@ -7,6 +7,7 @@ import argparse
 import json
 import math
 import sys
+import time
 from datetime import datetime, timezone
 
 import requests
@@ -28,8 +29,10 @@ def select_samples(snapshot, count):
         if row['instrument'] not in seen and len(selected) < count:
             selected.append(row)
             seen.add(row['instrument'])
-    for row in leaders[:count // 2]:
-        add(row)
+    # Ensure both call and put contribute to the high-exposure sample.
+    for side in ('C', 'P'):
+        for row in [r for r in leaders if r['side'] == side][:max(1, count // 4)]:
+            add(row)
     # Walk the full list so duplicates with leaders do not leave gaps.
     slots = max(1, count - len(selected))
     for i in range(slots):
@@ -91,11 +94,25 @@ def diagnose(asset, count=8):
     results, failures = [], []
     for row in rows:
         try:
-            payload = sources.get_json('https://www.deribit.com/api/v2/public/ticker',
-                                       {'instrument_name': row['instrument']})
+            # Public request budget is shared with chain/index/metadata calls.
+            # Pace samples and retry only transient throttling/server errors.
+            time.sleep(1)
+            for attempt in range(3):
+                try:
+                    payload = sources.get_json('https://www.deribit.com/api/v2/public/ticker',
+                                               {'instrument_name': row['instrument']})
+                    break
+                except requests.HTTPError as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    if status not in (429, 500, 502, 503, 504) or attempt == 2:
+                        raise
+                    time.sleep(2 ** (attempt + 1))
             results.append(compare_ticker(row, payload))
         except (requests.RequestException, ValueError, TypeError, KeyError, OverflowError) as exc:
-            failures.append({'instrument': row['instrument'], 'error': type(exc).__name__})
+            failure = {'instrument': row['instrument'], 'error': type(exc).__name__}
+            if isinstance(exc, requests.HTTPError) and exc.response is not None:
+                failure['http_status'] = exc.response.status_code
+            failures.append(failure)
     return {'asset': asset, 'started_at_utc': start.isoformat(), 'snapshot_retrieved_at': snapshot['observedAt'],
             'finished_at_utc': datetime.now(timezone.utc).isoformat(),
             'coverage': snapshot['coverage'], 'selected': len(rows),

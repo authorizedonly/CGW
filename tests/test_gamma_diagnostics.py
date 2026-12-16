@@ -44,9 +44,10 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(samples[0]['instrument'], 'BTC-11')
         with self.assertRaises(ValueError): gd.select_samples({'instrument_ledger': rows}, 100)
 
+    @patch('gamma_diagnostics.time.sleep')
     @patch('gamma_diagnostics.sources.get_json')
     @patch('gamma_diagnostics.sources.deribit')
-    def test_partial_failure_does_not_verify(self, deribit, get):
+    def test_partial_failure_does_not_verify(self, deribit, get, sleep):
         from requests import Timeout
         deribit.return_value = {'instrument_ledger': [self.row], 'coverage': {}, 'observedAt': '2026-01-01T00:00:00+00:00'}
         get.side_effect = Timeout()
