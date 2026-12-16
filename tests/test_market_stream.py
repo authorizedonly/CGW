@@ -69,3 +69,34 @@ class MarkStreamTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
+class MissingTickerTests(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        self.snapshot = {'instrument_ledger': [{'instrument': 'BTC-A', 'mark_iv_percent': 70},
+                                               {'instrument': 'BTC-B', 'mark_iv_percent': 50}]}
+        self.marks = [{'instrument_name': 'BTC-A', 'timestamp': self.now.timestamp() * 1000, 'iv': .7}]
+
+    def test_missing_ticker_is_bounded_and_honest(self):
+        calls = []
+        def fetch(url, params):
+            calls.append(params['instrument_name'])
+            return {'result': {'instrument_name': 'BTC-B', 'timestamp': self.now.timestamp()*1000, 'mark_iv': 50}}
+        result, stats = ms.fill_missing_marks(self.snapshot, self.marks, fetch=fetch,
+                                              sleep=lambda x: None, now=lambda: self.now)
+        self.assertEqual(calls, ['BTC-B'])
+        self.assertEqual(stats['succeeded'], 1)
+        self.assertTrue(ms.compare_marks(self.snapshot, result, self.now)['complete_and_consistent'])
+        self.assertEqual(result[-1]['source'], 'ticker')
+        self.assertNotIn('oi_observation_timestamp', result[-1])
+        _, stats = ms.fill_missing_marks(self.snapshot, [], max_missing=1, fetch=fetch, sleep=lambda x: None)
+        self.assertEqual(stats['skipped'], 2)
+
+    def test_stale_missing_ticker_is_not_filled(self):
+        def fetch(url, params):
+            return {'result': {'instrument_name': 'BTC-B', 'timestamp': (self.now.timestamp()-91)*1000, 'mark_iv': 50}}
+        result, stats = ms.fill_missing_marks(self.snapshot, self.marks, fetch=fetch,
+                                              sleep=lambda x: None, now=lambda: self.now)
+        self.assertEqual(len(result), 1)
+        self.assertEqual(stats['succeeded'], 0)
+        self.assertEqual(len(stats['failures']), 1)

@@ -8,6 +8,8 @@ import time
 from datetime import datetime, timezone
 
 import websocket
+import requests
+import sources
 
 
 class StreamError(ValueError):
@@ -67,6 +69,56 @@ def collect_marks(asset, *, timeout=20, expected_names=None, connector=websocket
         raise StreamError('mark stream unavailable') from exc
     finally:
         connection.close()
+
+
+def fill_missing_marks(snapshot, marks, *, max_missing=30, sleep=time.sleep, fetch=sources.get_json,
+                       now=lambda: datetime.now(timezone.utc)):
+    """Fetch bounded ticker fallbacks for missing IVs; does not validate OI/forward.
+
+    Ticker event time is retained as-is, never converted to an OI timestamp.
+    Results are diagnostics only, not a synchronized replacement snapshot.
+    """
+    ledger = snapshot.get('instrument_ledger') or []
+    if not ledger:
+        raise StreamError('empty REST ledger')
+    by_name = {m['instrument_name']: m for m in marks}
+    if len(by_name) != len(marks):
+        raise StreamError('duplicate mark event')
+    missing = [r for r in ledger if r['instrument'] not in by_name]
+    if len(missing) > max_missing:
+        return marks, {'attempted': 0, 'succeeded': 0, 'failures': [],
+                       'skipped': len(missing), 'reason': 'too many missing symbols'}
+    failures, succeeded = [], 0
+    for row in missing:
+        name = row['instrument']
+        try:
+            sleep(1)
+            for attempt in range(3):
+                try:
+                    data = fetch('https://www.deribit.com/api/v2/public/ticker', {'instrument_name': name})
+                    break
+                except requests.HTTPError as exc:
+                    status = exc.response.status_code if exc.response is not None else None
+                    if status not in (429, 500, 502, 503, 504) or attempt == 2:
+                        raise
+                    sleep(2 ** (attempt + 1))
+            ticker = data.get('result') if isinstance(data, dict) else None
+            if not isinstance(ticker, dict) or ticker.get('instrument_name') != name:
+                raise ValueError('mismatched ticker')
+            ts, iv = float(ticker['timestamp']), float(ticker['mark_iv'])
+            age = now().timestamp() - ts / 1000
+            if not math.isfinite(ts) or not math.isfinite(iv) or iv <= 0 or not -5 <= age <= 90:
+                raise ValueError('stale or invalid ticker')
+            # This is a ticker event timestamp, NOT an IV observation timestamp.
+            by_name[name] = {'instrument_name': name, 'timestamp': ts, 'iv': iv / 100, 'source': 'ticker'}
+            succeeded += 1
+        except (requests.RequestException, KeyError, TypeError, ValueError, OverflowError) as exc:
+            failure = {'instrument': name, 'error': type(exc).__name__}
+            if isinstance(exc, requests.HTTPError) and exc.response is not None:
+                failure['http_status'] = exc.response.status_code
+            failures.append(failure)
+    return list(by_name.values()), {'attempted': len(missing), 'succeeded': succeeded,
+                                    'failures': failures, 'skipped': 0}
 
 
 def compare_marks(snapshot, marks, received_at, max_age_seconds=90, iv_tolerance_pp=.011):
