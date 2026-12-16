@@ -2,14 +2,12 @@ name: CryptoGamma Daily
 
 on:
   workflow_dispatch:
-
   schedule:
     - cron: "17 8 * * *"
       timezone: "Asia/Jakarta"
-
     - cron: "17 20 * * *"
       timezone: "Asia/Jakarta"
-      
+
 concurrency:
   group: cryptogamma-discord
   cancel-in-progress: false
@@ -19,42 +17,105 @@ permissions:
 
 jobs:
   run-bot:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
-
+    timeout-minutes: 15
+    outputs:
+      pages_ready: ${{ steps.check_pages.outputs.ready }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
-
       - name: Setup Python
         uses: actions/setup-python@v6
         with:
           python-version: "3.12"
-
       - name: Install Python dependencies
-        run: |
-          pip install -r requirements.txt
-
-      - name: Install Chromium
-        run: |
-          python -m playwright install --with-deps chromium
-
-      - name: Run CryptoGamma Bot
+        run: pip install -r requirements.txt
+      - name: Run Gamma Bot
         env:
           CRYPTOGAMMA_API_TOKEN: ${{ secrets.CRYPTOGAMMA_API_TOKEN }}
           DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
-        run: |
-          python bot.py
-
+          RAW_SNAPSHOT_DIR: raw-snapshots
+          PAGES_OUTPUT_DIR: pages-output
+          PAGES_BASE_URL: ${{ vars.PAGES_ENABLED == 'true' && format('https://{0}.github.io/{1}', github.repository_owner, github.event.repository.name) || '' }}
+        run: python bot.py
+      - name: Archive raw public market responses
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: public-market-snapshots-${{ github.run_id }}-${{ github.run_attempt }}
+          path: raw-snapshots/
+          if-no-files-found: warn
+          retention-days: 30
       - name: Save message IDs
+        if: always()
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add last_messages.json
-
           if git diff --cached --quiet; then
             echo "No changes to commit"
           else
             git commit -m "Update Gamma Discord message IDs"
             git push
           fi
+      - name: Check complete Pages data
+        id: check_pages
+        if: always() && github.ref == 'refs/heads/main' && vars.PAGES_ENABLED == 'true'
+        run: |
+          if test -s pages-output/index.html && test -s pages-output/btc.html && test -s pages-output/eth.html; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "Data 3D incomplete; retain the previous Pages deployment."
+          fi
+      - name: Upload Pages artifact
+        if: always() && steps.check_pages.outputs.ready == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-output
+
+  deploy-pages:
+    if: always() && needs.run-bot.outputs.pages_ready == 'true' && github.ref == 'refs/heads/main'
+    needs: run-bot
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
+
+  branch-diagnostic:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/arena/74bff01d-cgw'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: arena/74bff01d-cgw
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - run: pip install -r requirements.txt
+      - name: Collect public diagnostics
+        id: diagnostic
+        continue-on-error: true
+        run: python gamma_diagnostics.py BTC ETH --count 8 > docs/live-ticker-diagnostics.json
+      - name: Save public diagnostic result to this branch
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add docs/live-ticker-diagnostics.json
+          if ! git diff --cached --quiet; then
+            git commit -m 'Record public ticker diagnostic results'
+            git push origin arena/74bff01d-cgw
+          fi
+      - name: Report diagnostic failure
+        if: steps.diagnostic.outcome == 'failure'
+        run: exit 1
