@@ -132,6 +132,8 @@ def calculate(snapshot, asset, range_fraction=None, steps=None, zero_fraction=No
         return call + put
     roots, values = find_crossings(fn, grid, max(1e-8, spot * 1e-10))
     gross = current_call - current_put
+    if not math.isfinite(gross) or gross <= 1e-8:
+        raise ValueError('gamma exposure is numerically negligible')
     for root in roots:
         # A bracket alone is not enough when the profile is numerically tiny.
         # Check the model at the returned level, and refuse ill-conditioned roots.
@@ -165,7 +167,43 @@ def calculate(snapshot, asset, range_fraction=None, steps=None, zero_fraction=No
                     and 8 * 3600 <= oi_age <= 9 * 3600)
     except (ValueError, TypeError, KeyError, OverflowError):
         pass
+    evidence = quality.get('scenario_evidence') or {}
+    bounded = (quality.get('status') == 'DEGRADED' and evidence.get('method') == 'bounded_mark_stream_v1'
+               and evidence.get('complete') is True and evidence.get('oi_matched') is True
+               and isinstance(evidence.get('event_age_max_seconds'), (int, float))
+               and -5 <= evidence['event_age_max_seconds'] <= 90
+               and isinstance(evidence.get('window_seconds'), (int, float))
+               and 0 <= evidence['window_seconds'] <= 90)
+    # Stress fixed per-option IV +/- 2 volatility points and proportional
+    # forwards +/- 0.5%. Each root must remain within 1% of spot and retain
+    # direction/count. This is a limited scenario check, not a guarantee.
+    stability = False
+    if bounded:
+        stability = True
+        for iv_shift, forward_shift in ((.02, 0), (-.02, 0), (0, .005), (0, -.005)):
+            stressed = [(k, oi, ratio * (1 + forward_shift), sigma + iv_shift, years, side, old)
+                        for k, oi, ratio, sigma, years, side, old in rows]
+            if any(r[3] <= 0 for r in stressed):
+                stability = False
+                break
+            def stress_fn(s):
+                c, p = exposures(s, stressed)
+                return c + p
+            stress_net = stress_fn(spot)
+            if regime != 'Transition' and _sign(stress_net) != _sign(net):
+                stability = False
+                break
+            stress_roots, _ = find_crossings(stress_fn, grid, max(1e-8, spot * 1e-10))
+            if len(stress_roots) != len(roots):
+                stability = False
+                break
+            if any(abs(x['price'] - y['price']) > spot * .01 or x['below'] != y['below'] or x['above'] != y['above']
+                   for x, y in zip(roots, stress_roots)):
+                stability = False
+                break
+        reliable = stability and not ambiguous
     return {'spot': spot, 'grid': grid, 'values': values, 'roots': roots, 'primary': primary,
             'ambiguous': ambiguous, 'regime': regime, 'reliable': reliable,
+            'stability_checked': bool(bounded), 'stability_passed': stability,
             'zero_fraction': zero_fraction, 'range': [grid[0], grid[-1]],
             'current_net': net, 'current_gross': gross}

@@ -17,6 +17,7 @@ import time
 import hashlib
 import sources
 import gamma_profile
+import synchronized_snapshot
 
 API_TOKEN = os.getenv("CRYPTOGAMMA_API_TOKEN", "")
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
@@ -492,7 +493,9 @@ def build_message(asset, data):
         'Active inverse metadata joined; exchange field timestamps unavailable': None,
     }
     coverage_notice = coverage_notices.get(coverage_notice, coverage_notice)
-    field_notice = 'Market-field timestamps unavailable.' if quality.get('market_timestamp') is None else None
+    field_notice = 'Field observation times unavailable; event/retrieval times only.' if quality.get('market_timestamp') is None else None
+    if quality.get('scenario_evidence'):
+        field_notice += ' IV/forward/index are asynchronous; roots are model-dependent.'
     if quality.get('oi_observation_timestamp') is None and 'observation time' not in oi_notice.lower():
         oi_notice += ' OI observation time unavailable.'
 
@@ -527,7 +530,7 @@ def calculate_scenario(asset, data):
 
 def scenario_report(result):
     if not result or not result.get('reliable'):
-        return ['**ZERO GAMMA / GAMMA FLIP**', 'Unavailable — insufficient data quality.']
+        return ['**ZERO GAMMA / GAMMA FLIP**', 'Unavailable — insufficient data quality or unstable model.']
     roots = result['roots']
     if result['ambiguous']:
         return ['**ZERO GAMMA / GAMMA FLIP**', 'Multiple crossings; nearest is ambiguous.',
@@ -542,7 +545,7 @@ def scenario_report(result):
     delta = spot - price
     position = 'Near' if abs(delta / price) <= .001 else 'Above' if delta > 0 else 'Below'
     prefix = f"Multiple crossings ({len(roots)}); nearest: " if len(roots) > 1 else 'Level: '
-    return ['**ZERO GAMMA / GAMMA FLIP**', f'{prefix}**{_format_price(price)}**',
+    return ['**ZERO GAMMA / GAMMA FLIP**', f'{prefix}**{_format_price(price)}** (model estimate)',
             f'Distance (spot − level): {"+" if delta >= 0 else "-"}{_format_price(abs(delta))} / {((spot / price - 1) * 100):+.2f}% • {position}',
             f"Modelled regime: {result['regime']} • Below: {root['below']} | Above: {root['above']}"]
 
@@ -552,8 +555,8 @@ def create_scenario_chart(asset, data, scenario, path, interactive=False):
         raise ValueError('scenario data quality insufficient')
     x, y = scenario['grid'], scenario['values']
     title = f'{asset} • MODELLED GAMMA PROFILE'
-    disclaimer = ('Fixed OI and IV, proportional forward; call + / put −. '
-                  'Modelled only; dealer inventory unknown. No prediction. OI delay applies.')
+    disclaimer = ('Fixed delayed OI and IV, proportional forward; call + / put −. '
+                  'DEGRADED; asynchronous inputs, field times unknown; dealer inventory unknown. No prediction.')
     if interactive:
         fig = go.Figure()
         fig.add_trace(go.Scatter(x=x, y=[max(0, v) for v in y], mode='lines',
@@ -676,7 +679,7 @@ def send_discord(asset, message, image_paths):
 def snapshot_fingerprint(data):
     """Hash economic inputs/results, excluding retrieval-time-only metadata."""
     stable = {key: data.get(key) for key in ('source', 'metrics', 'squeezeLevels', 'profile',
-                                              'expiry_profile', 'volatilityData', 'quality', 'instrument_ledger')}
+                                              'expiry_profile', 'volatilityData', 'quality', 'instrument_ledger', 'gamma_scenario')}
     if isinstance(stable.get('quality'), dict):
         stable['quality'] = {k: v for k, v in stable['quality'].items()
                              if k not in ('collection_started_at', 'collection_finished_at')}
@@ -708,6 +711,11 @@ def main():
         for asset in ASSETS:
             try:
                 data = get_gamma_data(asset)
+                if data.get('source') == 'Deribit' and data.get('instrument_ledger'):
+                    try:
+                        data = synchronized_snapshot.acquire(asset, data)
+                    except (requests.RequestException, ValueError, TypeError, KeyError, OSError, OverflowError) as exc:
+                        print(f"{asset}: bounded scenario snapshot unavailable: {type(exc).__name__}")
                 data['gamma_scenario'] = calculate_scenario(asset, data)
                 sources.archive_calculation(asset, data)
                 fingerprint = snapshot_fingerprint(data)

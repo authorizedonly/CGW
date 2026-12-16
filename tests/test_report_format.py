@@ -39,7 +39,7 @@ class ReportFormatTests(unittest.TestCase):
             self.assertIn('+22.3 percentage points', report)
             self.assertIn('2 / 3 active instruments used • 1 expiry', report)
             self.assertIn('8-hour reporting delay', report)
-            self.assertIn('Market-field timestamps unavailable', report)
+            self.assertIn('Field observation times unavailable', report)
             self.assertIn('OI observation time unavailable', report)
             self.assertEqual(report.count('Retrieved'), 1)
             self.assertEqual(report.count('Actual dealer positioning is unknown'), 1)
