@@ -16,6 +16,7 @@ import shutil
 import time
 import hashlib
 import sources
+import gamma_profile
 
 API_TOKEN = os.getenv("CRYPTOGAMMA_API_TOKEN", "")
 DISCORD_WEBHOOK_URL = os.getenv("DISCORD_WEBHOOK_URL", "")
@@ -155,6 +156,14 @@ def create_chart(asset, data, filename):
         spine.set_visible(False)
     ax.grid(axis='x', color='#718096', alpha=.2)
     ax.set_axisbelow(True)
+    scenario = data.get('gamma_scenario')
+    if scenario and scenario.get('reliable') and scenario.get('primary'):
+        gamma_label = 'Zero gamma / flip (model): ' + _format_price(scenario['primary']['price'])
+        if len(scenario['roots']) > 1:
+            gamma_label += f" • {len(scenario['roots'])} crossings"
+    else:
+        gamma_label = 'Zero gamma / flip: unavailable or no reliable crossing'
+    fig.text(.07, .19, gamma_label, color='#f8cb80', fontsize=10, weight='bold')
     fig.text(.07, .14, 'HIJAU = positif    •    MERAH = negatif    •    Semakin panjang, semakin besar nilainya',
              color='#edf4fa', fontsize=10, weight='bold')
     footer = ('Estimasi OI: call positif, put negatif. Arah posisi dealer sebenarnya tidak diketahui.\n' +
@@ -504,7 +513,84 @@ def build_message(asset, data):
              f'{_display_text(coverage.get("included_rows"))} / {_display_text(coverage.get("active"))} active instruments used • {_display_text(coverage.get("expiries"))} {expiry_label}',
              ' '.join(filter(None, (oi_notice, field_notice, coverage_notice, price_notice))), '',
              f'`Source: {source} | Methodology: {"Estimated GEX, USD per 1%" if estimated else "Source-reported GEX"}`']
+    insert_at = lines.index('**KEY GAMMA LEVELS**')
+    lines[insert_at:insert_at] = scenario_report(data.get('gamma_scenario')) + ['']
     return '\n'.join(lines)
+
+def calculate_scenario(asset, data):
+    try:
+        return gamma_profile.calculate(data, asset)
+    except (KeyError, TypeError, ValueError, OverflowError, ZeroDivisionError) as exc:
+        print(f"{asset}: scenario unavailable: {type(exc).__name__}")
+        return None
+
+
+def scenario_report(result):
+    if not result or not result.get('reliable'):
+        return ['**ZERO GAMMA / GAMMA FLIP**', 'Unavailable — insufficient data quality.']
+    roots = result['roots']
+    if result['ambiguous']:
+        return ['**ZERO GAMMA / GAMMA FLIP**', 'Multiple crossings; nearest is ambiguous.',
+                f"Modelled regime: {result['regime']}"]
+    root = result['primary']
+    if not root:
+        low, high = result['range']
+        return ['**ZERO GAMMA / GAMMA FLIP**',
+                f'Not found within {_format_price(low)}–{_format_price(high)}.',
+                f"Modelled regime: {result['regime']}"]
+    price, spot = root['price'], result['spot']
+    delta = spot - price
+    position = 'Near' if abs(delta / price) <= .001 else 'Above' if delta > 0 else 'Below'
+    prefix = f"Multiple crossings ({len(roots)}); nearest: " if len(roots) > 1 else 'Level: '
+    return ['**ZERO GAMMA / GAMMA FLIP**', f'{prefix}**{_format_price(price)}**',
+            f'Distance (spot − level): {"+" if delta >= 0 else "-"}{_format_price(abs(delta))} / {((spot / price - 1) * 100):+.2f}% • {position}',
+            f"Modelled regime: {result['regime']} • Below: {root['below']} | Above: {root['above']}"]
+
+
+def create_scenario_chart(asset, data, scenario, path, interactive=False):
+    if not scenario or not scenario.get('reliable'):
+        raise ValueError('scenario data quality insufficient')
+    x, y = scenario['grid'], scenario['values']
+    title = f'{asset} • MODELLED GAMMA PROFILE'
+    disclaimer = ('Fixed OI and IV, proportional forward; call + / put −. '
+                  'Modelled only; dealer inventory unknown. No prediction. OI delay applies.')
+    if interactive:
+        fig = go.Figure()
+        fig.add_trace(go.Scatter(x=x, y=[max(0, v) for v in y], mode='lines',
+                                 line={'width': 0}, fill='tozeroy', fillcolor='rgba(40,201,154,.20)', name='Positive'))
+        fig.add_trace(go.Scatter(x=x, y=[min(0, v) for v in y], mode='lines',
+                                 line={'width': 0}, fill='tozeroy', fillcolor='rgba(240,113,120,.20)', name='Negative'))
+        fig.add_trace(go.Scatter(x=x, y=y, mode='lines', name='Net GEX', line={'color': '#00bfa5', 'width': 3},
+                                 hovertemplate='Index $%{x:,.2f}<br>Net GEX $%{y:,.2f} / 1%<extra></extra>'))
+        fig.add_hline(y=0, line_color='#cbd5e1')
+        fig.add_vline(x=scenario['spot'], line_dash='dash', line_color='#ffb74d', annotation_text='Current index')
+        for i, root in enumerate(scenario['roots']):
+            fig.add_vline(x=root['price'], line_dash='dot', line_color='#f06292', annotation_text=f'Flip {i+1}')
+        fig.update_layout(title=f'{title}<br><sup>{_format_data_timestamp(data)}</sup>', template='plotly_dark',
+                          xaxis_title='Hypothetical index (USD)', yaxis_title='Modelled net GEX (USD per 1%)',
+                          annotations=list(fig.layout.annotations or []) + [dict(text=disclaimer, x=.5, y=-.22, xref='paper', yref='paper', showarrow=False)],
+                          margin=dict(b=150))
+        fig.write_html(path, include_plotlyjs='cdn', full_html=True, config={'responsive': True})
+    else:
+        fig, ax = plt.subplots(figsize=(12, 6), facecolor='#101827')
+        ax.set_facecolor('#101827')
+        ax.plot(x, y, color='#50d3ba', linewidth=2, label='Net GEX')
+        ax.fill_between(x, y, 0, where=[v >= 0 for v in y], color='#28c99a', alpha=.18, interpolate=True)
+        ax.fill_between(x, y, 0, where=[v < 0 for v in y], color='#f07178', alpha=.18, interpolate=True)
+        ax.axhline(0, color='white', lw=.8)
+        ax.axvline(scenario['spot'], color='#ffb74d', ls='--', label='Current index')
+        for i, root in enumerate(scenario['roots']):
+            ax.axvline(root['price'], color='#f06292', ls=':', label='Zero gamma / flip' if i == 0 else None)
+        ax.set_title(title + '\n' + _format_data_timestamp(data), color='white')
+        ax.set_xlabel('Hypothetical index (USD)', color='white')
+        ax.set_ylabel('Modelled net GEX (USD / 1%)', color='white')
+        ax.tick_params(colors='white')
+        ax.legend(facecolor='#101827', labelcolor='white')
+        fig.text(.5, .02, disclaimer, ha='center', color='#cbd5e1', fontsize=8)
+        fig.tight_layout(rect=(0, .06, 1, 1))
+        fig.savefig(path, dpi=140, facecolor=fig.get_facecolor())
+        plt.close(fig)
+    return path
 
 def load_old_messages():
     try:
@@ -622,6 +708,7 @@ def main():
         for asset in ASSETS:
             try:
                 data = get_gamma_data(asset)
+                data['gamma_scenario'] = calculate_scenario(asset, data)
                 sources.archive_calculation(asset, data)
                 fingerprint = snapshot_fingerprint(data)
                 fingerprints = state.setdefault('fingerprints', {})
@@ -640,6 +727,15 @@ def main():
                 chart = create_chart(asset, data, os.path.join(directory, f'{asset.lower()}_gamma.png'))
                 charts = [chart]
                 message = build_message(asset, data)
+                scenario = data.get('gamma_scenario')
+                if scenario and scenario.get('reliable'):
+                    try:
+                        charts.append(create_scenario_chart(asset, data, scenario, os.path.join(directory, f'{asset.lower()}_gamma_profile.png')))
+                        charts.append(create_scenario_chart(asset, data, scenario, os.path.join(directory, f'{asset.lower()}_gamma_profile.html'), interactive=True))
+                        message += f"\n`Gamma profile: {asset.lower()}_gamma_profile.html (HTML; requires internet)`"
+                    except Exception as exc:
+                        print(f"{asset}: gamma profile chart unavailable: {type(exc).__name__}")
+                        message += "\n`Gamma profile chart unavailable`"
                 try:
                     data_3d = get_3d_data(asset, data)
                     if data_3d is None:
