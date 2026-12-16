@@ -65,9 +65,9 @@ class ForensicTests(unittest.TestCase):
             data = sources.estimate(asset, 'Deribit', [(100., 'C', 2., .01, 100., '2030-01-01')])
             report = bot.build_message(asset, data)
             self.assertIn('DATA QUALITY: DEGRADED', report)
-            self.assertIn('tertunda 8 jam', report)
+            self.assertIn('8-hour reporting delay', report)
             self.assertIn('Underlying median', report)
-            self.assertIn('Posisi dealer aktual tidak diketahui', report)
+            self.assertIn('Actual dealer positioning is unknown', report)
             self.assertNotIn('Gamma Flip:', report)
             self.assertLess(len(report) + 400, 2000)
 
@@ -134,8 +134,8 @@ class ForensicTests(unittest.TestCase):
     def test_delay_notice_not_imputed_to_bybit(self):
         data = sources.estimate('ETH', 'Bybit', [(100., 'P', 2., .01, 100., '2030-01-01')])
         report = bot.build_message('ETH', data)
-        self.assertIn('Keterlambatan OI Bybit tidak terverifikasi', report)
-        self.assertNotIn('tertunda 8 jam', report)
+        self.assertIn('Bybit OI delay is unverified', report)
+        self.assertNotIn('8-hour reporting delay', report)
 
 if __name__ == '__main__':
     unittest.main()

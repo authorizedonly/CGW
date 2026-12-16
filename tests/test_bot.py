@@ -93,18 +93,18 @@ class SourcesTests(unittest.TestCase):
         self.assertEqual(data['volatilityData']['impliedVol'], '60.000000%')
         data['volatilityData']['realizedVol'] = '40%'
         msg = bot.build_message('BTC', data)
-        self.assertIn('KESIMPULAN', msg)
-        self.assertIn('meredam gerak', msg)
+        self.assertIn('INTERPRETATION', msg)
+        self.assertIn('dampen moves', msg)
         self.assertIn('$90', msg)
         self.assertIn('$105', msg)
-        self.assertIn('+20.0 poin persentase', msg)
-        self.assertIn('bukan prediksi naik/turun', msg)
+        self.assertIn('+20.0 percentage points', msg)
+        self.assertIn('Actual dealer positioning is unknown', msg)
         self.assertNotIn('Breakout: N/A', msg)
         self.assertLess(len(msg) + 400, 2000)
         negative = sources.estimate('BTC', 'Test', [(90., 'P', 10., .01, 100.)])
-        self.assertIn('memperbesar gerak', bot.build_message('BTC', negative))
+        self.assertIn('amplify moves', bot.build_message('BTC', negative))
         self.assertEqual(bot.gamma_concentrations(negative), (90., None))
-        self.assertIn('tidak ada data', bot.build_message('BTC', negative))
+        self.assertIn('N/A', bot.build_message('BTC', negative))
 
     def test_nearest_expiry_iv_converts_units(self):
         with patch('sources.get_json') as get:
@@ -138,7 +138,7 @@ class SourcesTests(unittest.TestCase):
         deribit.return_value = sources.estimate('BTC', 'Deribit', [(100., 'C', 2., .01, 100.)])
         data = bot.get_gamma_data('BTC')
         self.assertNotIn('realizedVol', data['volatilityData'])
-        self.assertIn('RV 7 hari: tidak tersedia', bot.build_message('BTC', data))
+        self.assertIn('7D RV (Deribit index): **N/A**', bot.build_message('BTC', data))
 
     @patch('sources.get_json')
     def test_bybit(self, get):
@@ -234,7 +234,7 @@ class SourcesTests(unittest.TestCase):
             path = bot.create_chart('BTC', data, os.path.join(d, 'chart.png'))
             with open(path, 'rb') as image:
                 self.assertEqual(image.read(8), b'\x89PNG\r\n\x1a\n')
-        self.assertIn('Posisi dealer aktual tidak diketahui', bot.build_message('BTC', data))
+        self.assertIn('Actual dealer positioning is unknown', bot.build_message('BTC', data))
         self.assertIn('Bybit', bot.build_message('BTC', data))
 
     def test_partial_failure_preserves_old_and_saves_new(self):

@@ -413,71 +413,97 @@ def gamma_concentrations(data):
 
 
 def build_message(asset, data):
+    """Render a single, compact report; never infer missing market timestamps."""
     metrics = data.get('metrics') or {}
     squeeze = data.get('squeezeLevels') or {}
     volatility = data.get('volatilityData') or {}
-    risk = data.get('riskMetrics') or {}
-    price = squeeze.get('currentPrice')
-    net = _to_float(metrics.get('netGamma'))
-    is_estimate = bool(data.get('estimated'))
-    if net is None:
-        regime, insight = 'tidak tersedia', 'Data gamma belum cukup untuk membaca kondisi.'
-    elif net > 0:
-        regime = 'positif (estimasi)' if is_estimate else 'positif (sumber)'
-        insight = ('Jika dealer benar-benar long gamma, hedging dapat meredam gerak; '
-                   'ini skenario, bukan prediksi naik/turun.')
-    elif net < 0:
-        regime = 'negatif (estimasi)' if is_estimate else 'negatif (sumber)'
-        insight = ('Jika dealer benar-benar short gamma, hedging dapat memperbesar gerak '
-                   'ke dua arah; bukan prediksi naik/turun.')
-    else:
-        regime, insight = 'netral', 'Net GEX mendekati seimbang; arah harga tidak bisa disimpulkan.'
-
-    lines = [f"{asset} OPTIONS GAMMA EXPOSURE (GEX)",
-             f"{data.get('price_type', 'Underlying median')}: {_format_price(price)} | Net GEX: {_format_signed_currency(net)} ({regime})",
-             'GEX: estimasi per 1% gerak harga; strike dijumlahkan lintas expiry pada satu bursa.',
-             f"Call: {_format_signed_currency(metrics.get('callGamma'))} | Put: {_format_signed_currency(metrics.get('putGamma'))}\nGross: {_format_signed_currency(metrics.get('grossGamma'))} | {'Put/Call OI' if is_estimate else 'Put/Call (sumber)'}: {_format_ratio(metrics.get('putCallRatio'))}", '',
-             'KESIMPULAN', insight]
-    if is_estimate:
-        lower, upper = gamma_concentrations(data)
-        lines.extend(['', 'STRIKE UNTUK DIPANTAU (konsentrasi gamma)',
-                      f"• Put terbesar di bawah harga: {_format_price(lower) if lower is not None else 'tidak ada data'}",
-                      f"• Call terbesar di atas harga: {_format_price(upper) if upper is not None else 'tidak ada data'}"])
-        if lower is not None and upper is not None:
-            lines.append(f"• Pantau respons harga di {_format_price(lower)} dan {_format_price(upper)}; menembus level bukan konfirmasi arah.")
-        elif lower is not None or upper is not None:
-            lines.append('• Hanya satu sisi teridentifikasi; tunggu konfirmasi dari pergerakan harga.')
-        lines.append('• Ini bukan support/resistance pasti; breakout tidak dapat disimpulkan dari OI saja.')
-    else:
-        lines.extend(['', 'LEVEL DARI SUMBER',
-                      f"• Support: {_format_price(squeeze.get('support'))} | Resistance: {_format_price(squeeze.get('resistance'))} | Breakout: {_format_price(squeeze.get('breakout'))}",
-                      '• Level model sumber; bukan jaminan harga akan memantul atau menembus.'])
-
-    iv, rv = volatility.get('impliedVol'), volatility.get('realizedVol')
-    lines.extend(['', 'VOLATILITAS (annualized)' if is_estimate else 'VOLATILITAS (sumber)'])
-    if is_estimate:
-        iv_detail = (f"IV ATM terdekat ({volatility.get('ivExpiry')}, strike {_format_price(volatility.get('ivStrike'))}): {_format_volatility(iv)}"
-                     if iv is not None else 'IV ATM: tidak tersedia')
-        rv_detail = f"RV 7 hari (indeks Deribit): {_format_volatility(rv)}" if rv is not None else 'RV 7 hari: tidak tersedia'
-        lines.append(f"• {iv_detail} | {rv_detail}")
-        if iv is not None and rv is not None:
-            difference = _volatility_as_percent(iv) - _volatility_as_percent(rv)
-            lines.append(f"• IV − RV: {difference:+.1f} poin persentase; expiry IV dan periode RV dapat berbeda.")
-        lines.append('• Flow hedging, squeeze & pin: tidak tersedia dari OI publik; tidak ditebak.')
-    else:
-        lines.append(f"• IV vs RV (sumber): {_format_volatility(iv)} vs {_format_volatility(rv)} ({_format_volatility_premium(iv, rv, volatility.get('volPremium'))})")
-        lines.append(f"• Risiko sumber — Hedging: {_display_text(risk.get('deltaHedging'))} | Squeeze: {_display_text(risk.get('squeezeRisk'))} | Pin: {_display_text(risk.get('pinRisk'))}")
     quality = data.get('quality') or {}
     coverage = data.get('coverage') or {}
-    if is_estimate:
-        lines.extend(['', 'DATA QUALITY: DEGRADED',
-                      f"• {_format_data_timestamp(data)} • {data.get('source')} (waktu pengambilan, bukan waktu pasar).",
-                      f"• {quality.get('oi_notice', 'Waktu observasi OI tidak diketahui')}; waktu harga/IV tidak tersedia.",
-                      f"• {coverage.get('included_rows', '?')} instrumen dipakai; {coverage.get('active', '?')} aktif; {coverage.get('expiries', '?')} expiry.",
-                      f"• {quality.get('coverage', 'Cakupan aktif belum diverifikasi')}."])
-    lines.extend(['', f"{_format_data_timestamp(data)} • {data.get('source', 'CryptoGamma')}",
-                  'Estimasi GEX/OI per 1%: call + / put −. Posisi dealer aktual tidak diketahui.' if is_estimate
-                  else f"https://cryptogamma.io/dashboard/?asset={asset}"])
+    source = str(data.get('source') or 'Unknown')
+    estimated = bool(data.get('estimated'))
+    net = _to_float(metrics.get('netGamma'))
+    lower, upper = gamma_concentrations(data)
+    status = str(quality.get('status') or 'UNKNOWN').upper()
+    if status not in ('HEALTHY', 'DEGRADED', 'STALE', 'INVALID'):
+        status = 'UNKNOWN'
+
+    raw_time = data.get('observedAt') or data.get('generatedAt')
+    try:
+        if not raw_time:
+            raise ValueError('missing time')
+        parsed_time = datetime.fromisoformat(str(raw_time).replace('Z', '+00:00'))
+        if parsed_time.tzinfo is None:
+            raise ValueError('timestamp has no timezone')
+        local_time = parsed_time.astimezone(timezone(timedelta(hours=7)))
+        prefix = 'Retrieved' if data.get('observedAt') else 'Source time'
+        timestamp = f"{prefix} {local_time.strftime('%d %b %Y, %H:%M WIB')}"
+        if not data.get('observedAt'):
+            timestamp += ' (retrieval time unavailable)'
+    except (ValueError, TypeError, OverflowError):
+        timestamp = 'Retrieval time unavailable'
+
+    if net is None:
+        interpretation = 'Net GEX is unavailable; no model interpretation is possible.'
+    elif estimated:
+        sign = 'positive' if net > 0 else 'negative' if net < 0 else 'zero'
+        interpretation = f'Modelled net GEX is {sign} under the call-positive / put-negative convention. '
+        if net < 0:
+            interpretation += 'If dealers are short gamma, hedging may amplify moves in either direction. '
+        elif net > 0:
+            interpretation += 'If dealers are long gamma, hedging may dampen moves in either direction. '
+        interpretation += 'Actual dealer positioning is unknown.'
+    else:
+        interpretation = 'Source-reported net GEX; actual dealer positioning is unknown.'
+
+    iv, rv = volatility.get('impliedVol'), volatility.get('realizedVol')
+    iv_number, rv_number = _volatility_as_percent(iv), _volatility_as_percent(rv)
+    iv_info = ''
+    if iv_number is not None:
+        expiry = _display_text(volatility.get('ivExpiry'))
+        strike = _format_price(volatility.get('ivStrike'))
+        iv_info = f' ({expiry} | {strike})'
+    difference = f'{iv_number - rv_number:+.1f} percentage points' if iv_number is not None and rv_number is not None else 'N/A'
+    gross = _format_signed_currency(metrics.get('grossGamma'))
+    if gross.startswith('+'):
+        gross = gross[1:]
+    price_label = data.get('price_type') or 'Underlying median'
+    if price_label == 'Deribit index':
+        price_label = 'Index'
+    oi_label = 'Put/Call OI' if estimated else 'Put/Call (source)'
+    oi_notice = quality.get('oi_notice')
+    notices = {
+        'Deribit OI dilaporkan tertunda 8 jam': 'Deribit OI has an 8-hour reporting delay.',
+        'Keterlambatan OI Bybit tidak terverifikasi': 'Bybit OI delay is unverified.',
+    }
+    oi_notice = notices.get(oi_notice, oi_notice or 'OI observation time unavailable.')
+    price_notice = 'Option underlying median may be a forward, not spot.' if price_label == 'Underlying median' else None
+    coverage_notice = quality.get('coverage')
+    coverage_notices = {
+        'Cakupan instrumen aktif belum diverifikasi': 'Active instrument coverage unverified.',
+        'Active inverse metadata joined; exchange field timestamps unavailable': None,
+    }
+    coverage_notice = coverage_notices.get(coverage_notice, coverage_notice)
+    field_notice = 'Market-field timestamps unavailable.' if quality.get('market_timestamp') is None else None
+    if quality.get('oi_observation_timestamp') is None and 'observation time' not in oi_notice.lower():
+        oi_notice += ' OI observation time unavailable.'
+
+    expiry_label = 'expiry' if coverage.get('expiries') == 1 else 'expiries'
+    lines = [f'**{asset} OPTIONS GEX | {source.upper()}**', f'`{timestamp}`', '',
+             '**MARKET**', f'{price_label}: **{_format_price(squeeze.get("currentPrice"))}**',
+             f'Net GEX: **{_format_signed_currency(net)} / 1%**', '',
+             '**GEX BREAKDOWN**',
+             f'Call: {_format_signed_currency(metrics.get("callGamma"))} | Put: {_format_signed_currency(metrics.get("putGamma"))}',
+             f'Gross: {gross} | {oi_label}: {_format_ratio(metrics.get("putCallRatio"))}', '',
+             '**KEY GAMMA LEVELS**',
+             f'Put concentration below price: **{_format_price(lower)}**',
+             f'Call concentration above price: **{_format_price(upper)}**', '',
+             '**VOLATILITY**', f'ATM IV: **{_format_volatility(iv)}**{iv_info}',
+             f'7D RV (Deribit index): **{_format_volatility(rv)}**', f'IV − RV: **{difference}**',
+             *(['IV expiry and RV window may differ.'] if iv_number is not None and rv_number is not None else []), '',
+             '**INTERPRETATION**', interpretation, '', f'**DATA QUALITY: {status}**',
+             f'{_display_text(coverage.get("included_rows"))} / {_display_text(coverage.get("active"))} active instruments used • {_display_text(coverage.get("expiries"))} {expiry_label}',
+             ' '.join(filter(None, (oi_notice, field_notice, coverage_notice, price_notice))), '',
+             f'`Source: {source} | Methodology: {"Estimated GEX, USD per 1%" if estimated else "Source-reported GEX"}`']
     return '\n'.join(lines)
 
 def load_old_messages():
@@ -542,6 +568,10 @@ def delete_message(message_id):
 def send_discord(asset, message, image_paths):
     if isinstance(image_paths, (str, os.PathLike)):
         image_paths = [image_paths]
+    # Reject rather than silently truncate values or warnings. Discord content is
+    # limited to 2,000 characters; UTF-16 counting is conservative for emoji.
+    if len(message.encode('utf-16-le')) // 2 > 2000:
+        raise ValueError('Discord message exceeds 2000 characters')
     parts = urlsplit(DISCORD_WEBHOOK_URL)
     query = dict(parse_qsl(parts.query, keep_blank_values=True))
     query['wait'] = 'true'
@@ -615,22 +645,21 @@ def main():
                     if data_3d is None:
                         raise ValueError('no expiry data')
                     charts.append(create_3d_chart(asset, data_3d, os.path.join(directory, f'{asset.lower()}_gamma_3d.png')))
-                    message += f"\n3D: {data_3d['source']} • estimasi GEX saat ini per strike dan expiry, bukan prediksi."
                     try:
                         interactive = create_interactive_3d(asset, data_3d, os.path.join(directory, f'{asset.lower()}_gamma_3d_interaktif.html'))
                         charts.append(interactive)
-                        message += " Unduh file HTML dan buka di browser untuk memutar dan zoom."
+                        message += f"\n`3D GEX chart: {os.path.basename(interactive)} (HTML attachment)`"
                         if pages_dir:
                             shutil.copyfile(interactive, os.path.join(pages_dir, f'{asset.lower()}.html'))
                             pages_ready.add(asset)
                         if pages_base:
-                            message += f"\nHalaman interaktif terbaru (setelah deploy): {pages_base}/{asset.lower()}.html"
+                            message += f"\nInteractive chart (after deploy): {pages_base}/{asset.lower()}.html"
                     except Exception as exc:
                         print(f"{asset}: interactive chart unavailable: {type(exc).__name__}")
-                        message += " Model interaktif tidak tersedia pada pembaruan ini."
+                        message += "\n`Interactive 3D HTML unavailable`"
                 except Exception as exc:
                     print(f"{asset}: 3D chart unavailable: {type(exc).__name__}")
-                    message += "\nGrafik 3D tidak tersedia pada pembaruan ini."
+                    message += "\n`3D chart unavailable`"
                 message_id = send_discord(asset, message, charts)
                 old = state.get(asset)
                 state[asset] = message_id
