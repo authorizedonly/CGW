@@ -54,6 +54,8 @@ def collect_marks(asset, *, timeout=20, expected_names=None, connector=websocket
                     timestamp = event.get('timestamp')
                     if not isinstance(timestamp, (int, float)) or not math.isfinite(timestamp):
                         raise StreamError('invalid mark timestamp')
+                    if name in latest and timestamp == latest[name]['timestamp'] and event != latest[name]:
+                        raise StreamError('conflicting mark events at same timestamp')
                     if name not in latest or timestamp > latest[name]['timestamp']:
                         latest[name] = event
             if acknowledged and latest and (not expected or expected.issubset(latest)):

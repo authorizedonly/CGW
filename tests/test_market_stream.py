@@ -41,6 +41,16 @@ class MarkStreamTests(unittest.TestCase):
         self.assertEqual(len(result), 2)
         self.assertEqual(result[0]['iv'], .71)
 
+    def test_conflicting_same_time_update_is_rejected(self):
+        c = 'markprice.options.btc_usd'
+        bad = dict(self.marks[0], iv=.8)
+        sock = FakeSocket([{'id': 1, 'result': [c]},
+                           {'params': {'channel': c, 'data': [self.marks[0]]}},
+                           {'params': {'channel': c, 'data': [bad, self.marks[1]]}}])
+        with self.assertRaises(ms.StreamError):
+            ms.collect_marks('BTC', expected_names=['BTC-A', 'BTC-B'], connector=lambda *a, **kw: sock)
+        self.assertTrue(sock.closed)
+
     def test_comparison_requires_complete_fresh_and_matching_iv(self):
         self.assertTrue(ms.compare_marks(self.snapshot, self.marks, self.now)['complete_and_consistent'])
         self.assertEqual(ms.compare_marks(self.snapshot, self.marks[:1], self.now)['counts']['missing'], 1)

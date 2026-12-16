@@ -85,3 +85,5 @@ Ketika syarat tersebut suatu hari terpenuhi, grafik profil statis dan HTML ditam
 Untuk menyelidiki mengapa Zero Gamma masih unavailable, lihat [rencana validasi dan diagnostik](docs/ZERO_GAMMA_SOLUTION.md). `python gamma_diagnostics.py BTC ETH --count 8` membandingkan sampel Greek ticker publik tanpa mengaktifkan gate atau mengirim ke Discord. Workflow diagnostik manual baru harus tersedia di default branch sebelum dapat dijalankan.
 
 Hasil perbandingan sampel live dan batasannya: [laporan diagnostik](docs/ZERO_GAMMA_SOLUTION.md#verification-in-this-sandbox); data event tersebut adalah snapshot historis, bukan harga saat ini.
+
+Penelusuran lanjutan menambahkan pemeriksaan stream mark-IV penuh (diagnostik terpisah, **tidak mengaktifkan** Zero Gamma). Hasil live menunjukkan sebagian instrumen hilang atau IV berbeda antar snapshot; lihat [hasil dan keterbatasan](docs/ZERO_GAMMA_SOLUTION.md#full-chain-stream-investigation--16-dec-2026-utc). Jalankan `python stream_diagnostics.py` untuk pengujian publik tanpa Discord.
